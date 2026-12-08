@@ -15,8 +15,6 @@
 name: Pull Request SLA Tracker
 
 on:
-  schedule:
-    - cron: "17 * * * 1-5"
   workflow_dispatch:
 
 permissions:
