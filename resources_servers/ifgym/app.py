@@ -463,3 +463,7 @@ class IFGymServer(GymnasiumServer):
             self.session_state[session_id] = episode
             self._closed_sessions.pop(session_id, None)
         return None, {"supports_explicit_close": True, "supports_step_idempotency": True}
+
+
+if __name__ == "__main__":
+    IFGymServer.run_webserver()
