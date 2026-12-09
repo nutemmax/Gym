@@ -11,6 +11,7 @@ from typing import Mapping
 from uuid import uuid4
 
 from ifgym.data.conversation import ConversationInternalRepr, _rule_from_dict
+from ifgym.instructions.deterministic_scoring import score_deterministic_turn
 from ifgym.instructions.instructions_registry import (
     INSTRUCTION_DICT,
     get_instruction_metadata,
@@ -101,6 +102,7 @@ class Episode:
         self._semantic_by_handle = self._validate_semantic_contract(data)
         self.turns = views
         self.responses: list[str] = []
+        self._counting_responses: list[str] = []
         self.rewards: list[float] = []
         self.details: list[dict] = []
         self.index = 0
@@ -234,17 +236,26 @@ class Episode:
                     "judge results must match every nonblank active semantic constraint handle",
                 )
 
+        deterministic_constraints = [
+            constraint for constraint in constraints
+            if get_instruction_metadata(constraint["constraint_id"]).verifier_type != "llm_judge"
+        ]
+        counting_response, deterministic_grades = score_deterministic_turn(
+            response, deterministic_constraints,
+            self.responses[-1] if self.responses else None, self.responses, self._counting_responses,
+        )
+        grades = iter(deterministic_grades)
         passed = 0
         results = []
         for constraint in constraints:
             cid = constraint["constraint_id"]
             verifier_type = get_instruction_metadata(cid).verifier_type
-            kwargs = dict(constraint.get("kwargs") or {})
-            kwargs.update(
-                history_instruction_kwargs(cid, self.responses[-1] if self.responses else None, self.responses)
-            )
-            result = {**constraint, "effective_kwargs": kwargs, "checked": False, "passed": False}
             if verifier_type == "llm_judge":
+                kwargs = dict(constraint.get("kwargs") or {})
+                kwargs.update(history_instruction_kwargs(
+                    cid, self.responses[-1] if self.responses else None, self.responses,
+                ))
+                result = {**constraint, "effective_kwargs": kwargs}
                 handle = constraint["handle"]
                 if not response or not response.strip():
                     score = 0
@@ -272,18 +283,16 @@ class Episode:
                 results.append(result)
                 continue
 
-            try:
-                checker = INSTRUCTION_DICT[cid](cid)
-                checker.build_description(**kwargs)
-                result["passed"] = bool(response and response.strip() and checker.check_following(response))
-            except Exception as error:
+            grade = next(grades)
+            if grade.error is not None:
                 raise UnresolvedGradeError(
                     "deterministic_check_failed",
                     f"deterministic constraint {cid!r} did not produce a grade",
-                ) from error
-            result["checked"] = True
-            passed += result["passed"]
-            results.append(result)
+                ) from grade.error
+            passed += grade.passed
+            results.append({
+                **constraint, "effective_kwargs": grade.kwargs, "checked": grade.checked, "passed": grade.passed,
+            })
 
         checked = len(constraints)
         return {
@@ -291,6 +300,7 @@ class Episode:
             "events": turn["events"],
             "prompt": turn["rendered_prompt"],
             "response": response,
+            "_counting_response": counting_response,
             "active_constraints": constraints,
             "checks": results,
             "checked": checked,
@@ -299,11 +309,18 @@ class Episode:
         }
 
     def commit_turn(self, details: dict) -> tuple[str | None, float, bool, dict]:
-        reward = details["reward"]
-        self.responses.append(details["response"])
+        committed_details = dict(details)
+        counting_response = committed_details.pop("_counting_response")
+        response, reward = details["response"], details["reward"]
+        self.responses.append(response)
+        self._counting_responses.append(counting_response)
         self.rewards.append(reward)
-        self.details.append(details)
+        self.details.append(committed_details)
         self.index += 1
         done = self.index == len(self.turns)
         info = {"sample_id": self.sample_id, "turn_rewards": list(self.rewards), "turn_details": list(self.details)}
         return (None if done else self.turns[self.index]["rendered_prompt"], reward, done, info)
+
+    @property
+    def previous_counting_response(self) -> str | None:
+        return self._counting_responses[-1] if self._counting_responses else None

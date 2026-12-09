@@ -251,10 +251,16 @@ def semantic_prefilter(
     ), {}
 
 
-def quality_context(turn: dict, previous_turns: list[dict], previous_answers: list[str], answer: str) -> dict:
+def quality_context(
+    turn: dict, previous_turns: list[dict], previous_answers: list[str], answer: str,
+    *, previous_counting_response: str | None = None,
+) -> dict:
     from ifgym.instructions.response_limits import resolve_response_limits
+    from ifgym.instructions.instructions_util import numbering_interpretations
 
-    limits = resolve_response_limits(turn["active_constraints"], previous_answers[-1] if previous_answers else None)
+    if previous_counting_response is None and previous_answers:
+        previous_counting_response = numbering_interpretations(previous_answers[-1])[0]
+    limits = resolve_response_limits(turn["active_constraints"], previous_counting_response)
     history = []
     for previous, response in zip(previous_turns, previous_answers):
         history.extend([{"role": "user", "content": previous.get("task_text") or ""},

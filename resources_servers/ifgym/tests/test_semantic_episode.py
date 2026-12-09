@@ -8,9 +8,10 @@ from pathlib import Path
 import pytest
 from ifgym.instructions.non_verifiable import get_approved_phrasing_templates
 from ifgym.instructions.instructions_registry import INSTRUCTION_DICT, get_instruction_metadata, get_registry_revision
+from ifgym.instructions.instructions_util import count_sentences
 
 from resources_servers.ifgym.episode import EMPTY_ARTIFACT_SHA256, Episode
-from resources_servers.ifgym.judge import JudgeResult, UnresolvedGradeError
+from resources_servers.ifgym.judge import JudgeResult, UnresolvedGradeError, quality_context
 
 
 DATA = Path(__file__).parents[1] / "data/example.jsonl"
@@ -196,3 +197,88 @@ def test_blank_semantic_response_fails_without_judge_result():
     assert check["status"] == "blank_response"
     assert check["score"] == 0
     assert reward == 0.0
+
+
+@pytest.mark.parametrize(("answer", "sentences"), [
+    ("1.", 1),
+    ("1. 2.", 2),
+    ("1. Apple. 2. Pear.", 2),
+    ("1. That is my final answer.", 1),
+])
+def test_episode_sentence_count_with_numbering(answer, sentences):
+    episode = Episode(json.loads(DATA.read_text().splitlines()[0])["episode"])
+    episode.turns[0]["active_constraints"] = [
+        {"handle": "sentences", "constraint_id": "length_constraints:number_sentences",
+         "kwargs": {"relation": "less than", "num_sentences": sentences + 1}},
+    ]
+    _, reward, _, info = episode.step(answer)
+
+    assert reward == 1
+    assert count_sentences(episode.previous_counting_response) == sentences
+    assert info["turn_details"][0]["response"] == answer
+
+
+@pytest.mark.parametrize(("sentence_relation", "expected_checks", "selected"), [
+    ("less than", [False, True, True], "That is my final answer."),
+    ("at least", [True, True, True], "1. That is my final answer."),
+])
+def test_episode_word_and_sentence_checks_use_one_numbering_reading(
+    sentence_relation, expected_checks, selected,
+):
+    episode = Episode(json.loads(DATA.read_text().splitlines()[0])["episode"])
+    episode.turns[0]["active_constraints"] = [
+        {"handle": "words", "constraint_id": "length_constraints:number_words",
+         "kwargs": {"relation": "at least", "num_words": 6}},
+        {"handle": "sentences", "constraint_id": "length_constraints:number_sentences",
+         "kwargs": {"relation": sentence_relation, "num_sentences": 2}},
+        {"handle": "literal", "constraint_id": "keywords:existence",
+         "kwargs": {"keywords": ["1."]}},
+    ]
+    answer = "1. That is my final answer."
+    _, actual_reward, _, info = episode.step(answer)
+    detail = info["turn_details"][0]
+
+    assert [check["passed"] for check in detail["checks"]] == expected_checks
+    assert actual_reward == sum(expected_checks) / len(expected_checks)
+    assert episode.previous_counting_response == selected
+    assert episode.responses == [answer]
+    assert "_counting_response" not in detail
+
+    next_turn = {"task_text": "Continue", "active_constraints": [
+        {"constraint_id": "history:bounded_length_change", "kwargs": {"max_percent": 100}},
+    ]}
+    context = quality_context(
+        next_turn, episode.turns[:1], episode.responses, "Next answer.",
+        previous_counting_response=episode.previous_counting_response,
+    )
+    assert context["response_limits"]["max_words"] == (5 if sentence_relation == "less than" else 6)
+    assert context["prior_conversation"][-1]["content"] == answer
+
+
+def test_episode_first_word_is_taken_from_selected_numbering_reading():
+    episode = Episode(json.loads(DATA.read_text().splitlines()[0])["episode"])
+    episode.turns[0]["active_constraints"] = [
+        {"handle": "first", "constraint_id": "first_word:first_word_answer", "kwargs": {"first_word": "That"}},
+    ]
+    assert episode.step("1. That is my final answer.")[1] == 1
+
+
+def test_checker_error_on_potentially_passing_numbering_reading_is_unresolved(monkeypatch):
+    episode = Episode(json.loads(DATA.read_text().splitlines()[0])["episode"])
+    cid = "length_constraints:number_sentences"
+    episode.turns[0]["active_constraints"] = [
+        {"handle": "sentences", "constraint_id": cid, "kwargs": {"relation": "at least", "num_sentences": 2}},
+    ]
+    checker = INSTRUCTION_DICT[cid]
+    original = checker.check_following
+
+    def check_following(self, value):
+        if value.startswith("1."):
+            raise RuntimeError("alternate checker exception")
+        return original(self, value)
+
+    monkeypatch.setattr(checker, "check_following", check_following)
+    with pytest.raises(UnresolvedGradeError, match="did not produce a grade"):
+        episode.step("1. That is my final answer.")
+    assert episode.index == 0
+    assert episode.previous_counting_response is None

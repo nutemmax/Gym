@@ -313,7 +313,10 @@ class IFGymServer(GymnasiumServer):
         return {**local_results, **{handle: task.result() for handle, task in tasks.items()}}
 
     async def _score_quality(self, episode: Episode, turn: dict, answer: str):
-        context = quality_context(turn, episode.turns[:episode.index], episode.responses, answer)
+        context = quality_context(
+            turn, episode.turns[:episode.index], episode.responses, answer,
+            previous_counting_response=episode.previous_counting_response,
+        )
         label, score, provenance = await self._get_judge_adapter().score_quality(context)
         return {"status": "ok", "verdict": label, "score": score, "provenance": provenance,
                 **({"reason": provenance["reason"]} if "reason" in provenance else {}),
