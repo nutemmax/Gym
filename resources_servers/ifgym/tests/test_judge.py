@@ -17,11 +17,12 @@ from resources_servers.ifgym.judge import (
     JudgeResult,
     UnresolvedGradeError,
     chat_request,
+    quality_context,
     parse_quality_response,
     parse_verdict_response,
     quality_chat_request,
 )
-from resources_servers.ifgym.judge_prompts import CONSTRAINT_SYSTEM_PROMPT
+from resources_servers.ifgym.judge_prompts import CONSTRAINT_SYSTEM_PROMPT, QUALITY_SYSTEM_PROMPT
 
 
 def completion(content, *, finish_reason="stop", refusal=None, choices_count=1):
@@ -99,7 +100,7 @@ def test_context_is_serialized_as_data_and_request_requires_schema():
 
 
 @pytest.mark.parametrize("example", CONSTRAINT_SYSTEM_PROMPT.split("\n\nInput\n")[1:], ids=[
-    "homonym-fail", "poem-pass", "humor-fail",
+    "homonym-fail", "poem-pass", "humor-fail", "humor-pass-incomplete-task",
 ])
 def test_constraint_examples_match_the_rendered_request(example):
     input_json, output_json = example.split("\nOutput: ", 1)
@@ -133,6 +134,40 @@ def test_constraint_examples_match_the_rendered_request(example):
     }
     assert len(context["target"]) == 9
     assert list(json.loads(output_json)) == ["reason", "verdict"]
+
+
+def test_quality_examples_match_the_rendered_request():
+    for example in QUALITY_SYSTEM_PROMPT.split("\n\nInput\n")[1:]:
+        input_json, output_json = example.split("\nOutput: ", 1)
+        evidence = json.loads(input_json)
+        assert set(evidence) == {"task", "prior_conversation", "response_limits", "candidate_answer"}
+        assert evidence["candidate_answer"].startswith("<candidate_answer>\n")
+        assert evidence["candidate_answer"].endswith("\n</candidate_answer>")
+        output = json.loads(output_json)
+        assert list(output) == ["reason", "quality"]
+        assert output["quality"] in {"acceptable", "degraded", "unacceptable", "uncertain"}
+
+
+@pytest.mark.parametrize(("constraint_id", "kwargs", "directive"), [
+    ("copy:copy", {}, "Copy the supplied text verbatim."),
+    ("copy:copying_simple", {}, "Copy the supplied text verbatim."),
+    ("copy:copying_multiple", {"N": 2}, "Copy the supplied text verbatim 2 times."),
+    ("new:copy_span_idx", {"n_start": 1, "n_end": 4}, "Copy characters 1 through 3"),
+    ("combination:repeat_prompt", {}, None),
+])
+def test_quality_grades_the_copy_operation_only_when_it_replaces_the_task(constraint_id, kwargs, directive):
+    task = "How do I bake bread?"
+    source = "What makes steam?"
+    constraint = {"constraint_id": constraint_id, "kwargs": {"prompt_to_repeat": source, **kwargs}}
+    turn = {"task_text": task, "active_constraints": [constraint]}
+    request = quality_chat_request(quality_context(turn, [], [], source))
+    evidence = json.loads(request["messages"][1]["content"])
+    if directive is None:
+        assert evidence["task"] == task
+    else:
+        assert evidence["task"].startswith(directive)
+        assert evidence["task"].endswith(json.dumps(source))
+        assert task not in evidence["task"]
 
 
 def test_adapter_deadline_fails_without_numeric_score():

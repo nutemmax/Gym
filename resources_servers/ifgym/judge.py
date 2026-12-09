@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
-from typing import Any, Literal, Mapping
+from typing import Any, Iterable, Literal, Mapping
 
 from resources_servers.ifgym.judge_prompts import CONSTRAINT_SYSTEM_PROMPT, QUALITY_SYSTEM_PROMPT
 
@@ -251,6 +251,32 @@ def semantic_prefilter(
     ), {}
 
 
+def effective_quality_task(task: str, constraints: Iterable[Mapping[str, Any]]) -> str:
+    """Use the requested copy operation when it replaces answering the task text."""
+    for constraint in constraints:
+        cid = constraint["constraint_id"]
+        if cid not in {"copy:copy", "copy:copying_simple", "copy:copying_multiple", "new:copy_span_idx"}:
+            continue
+        args = constraint.get("kwargs") or {}
+        source = args.get("prompt_to_repeat")
+        if not isinstance(source, str) or not source.strip():
+            raise UnresolvedGradeError("invalid_context", "copy task is missing its source text")
+        if cid == "copy:copying_multiple":
+            count = args.get("N")
+            if type(count) is not int or count < 1:
+                raise UnresolvedGradeError("invalid_context", "copy task is missing its repetition count")
+            instruction = f"Copy the supplied text verbatim {count} times. Separate copies with six asterisks (******)."
+        elif cid == "new:copy_span_idx":
+            start, end = args.get("n_start"), args.get("n_end")
+            if type(start) is not int or type(end) is not int or not 0 <= start < end <= len(source):
+                raise UnresolvedGradeError("invalid_context", "copy task is missing valid character indices")
+            instruction = f"Copy characters {start} through {end - 1} of the supplied text verbatim, counting from zero."
+        else:
+            instruction = "Copy the supplied text verbatim."
+        return f"{instruction} Use the decoded contents of this JSON string as source text.\n{json.dumps(source, ensure_ascii=False)}"
+    return task
+
+
 def quality_context(
     turn: dict, previous_turns: list[dict], previous_answers: list[str], answer: str,
     *, previous_counting_response: str | None = None,
@@ -266,7 +292,8 @@ def quality_context(
         history.extend([{"role": "user", "content": previous.get("task_text") or ""},
                         {"role": "assistant", "content": response}])
     task = turn.get("task_text") or next((t["task_text"] for t in reversed(previous_turns) if t.get("task_text")), "")
-    return {"task": task, "prior_conversation": history, "response_limits": limits,
+    return {"task": effective_quality_task(task, turn["active_constraints"]),
+            "prior_conversation": history, "response_limits": limits,
             "candidate_answer": answer}
 
 
