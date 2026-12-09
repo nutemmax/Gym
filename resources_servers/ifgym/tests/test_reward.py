@@ -1,0 +1,28 @@
+import pytest
+
+from resources_servers.ifgym.reward import BONUS_MODES, combine_reward, quality_gate
+
+
+@pytest.mark.parametrize("mode", sorted(BONUS_MODES))
+@pytest.mark.parametrize("q", [0, 0.25, 0.5, 0.75, 1])
+def test_quality_bonus_never_reverses_constraint_progress(mode, q):
+    for count in range(1, 6):
+        rewards = [combine_reward(passed / count, q, mode) for passed in range(count + 1)]
+        assert rewards == sorted(rewards)
+    for c in (0, 0.5, 1):
+        expected = mode == "qbonus" or (mode == "cpos_qbonus" and c > 0) or c >= 0.5
+        assert quality_gate(c, mode) is expected
+        assert combine_reward(c, q, mode) == pytest.approx(c + 0.2 * q if expected else c)
+
+
+@pytest.mark.parametrize(("c", "mode"), [(0, "cpos_qbonus"), (0.25, "c50_qbonus"), (0.5, "c")])
+def test_closed_gate_does_not_require_quality(c, mode):
+    assert combine_reward(c, None, mode) == c
+
+
+def test_half_gate_tolerates_rounding_and_requires_resolved_q():
+    c = 0.5 - 1e-10
+    assert quality_gate(c, "c50_qbonus")
+    assert combine_reward(c, 0.5, "c50_qbonus", lam=0.1) == pytest.approx(c + 0.05)
+    with pytest.raises(ValueError, match="resolved quality"):
+        combine_reward(c, None, "c50_qbonus")

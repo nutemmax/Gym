@@ -44,6 +44,16 @@ class IFGymAgent(GymnasiumAgent):
         updates = {"context_exhausted": context_exhausted}
         if response is not None:
             updates["response"] = response
+        if result.info.get("truncation_reason") == "unresolved_grade":
+            instance_config = dict(getattr(result, "instance_config", None) or {})
+            instance_config["mask_sample"] = True
+            updates.update(
+                reward=0.0,
+                info={**result.info, "mask_sample": True},
+                instance_config=instance_config,
+                mask_sample=True,
+            )
+            return result.model_copy(update=updates)
         if context_exhausted and not prefix_preserved:
             info = dict(result.info)
             info["turn_rewards"] = []

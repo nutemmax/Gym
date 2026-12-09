@@ -298,6 +298,11 @@ class Episode:
         response: str,
         judge_results: Mapping[str, JudgeResult] | None = None,
     ) -> tuple[str | None, float, bool, dict]:
+        return self.commit_turn(self.score_turn(response, judge_results))
+
+    def score_turn(
+        self, response: str, judge_results: Mapping[str, JudgeResult] | None = None,
+    ) -> dict:
         if self.index >= len(self.turns):
             raise ValueError("episode has already terminated")
         turn = self.turns[self.index]
@@ -316,9 +321,8 @@ class Episode:
                     "judge results must match every nonblank active semantic constraint handle",
                 )
 
-        checked = passed = 0
+        passed = 0
         results = []
-        semantic_episode = self.has_semantic_constraints
         for constraint in constraints:
             cid = constraint["constraint_id"]
             verifier_type = get_instruction_metadata(cid).verifier_type
@@ -339,7 +343,6 @@ class Episode:
                         raise UnresolvedGradeError("invalid_grade", f"judge result for {handle!r} is invalid")
                     provenance = dict(grade.provenance)
                     provenance["status"] = "ok"
-                checked += 1
                 result.update(
                     verifier_type="llm_judge",
                     status=provenance["status"],
@@ -349,6 +352,7 @@ class Episode:
                     provenance=provenance,
                     rubric_version=self._semantic_by_handle[handle]["rubric_version"],
                     rubric_sha256=self._semantic_by_handle[handle]["rubric_sha256"],
+                    registry_revision=self.metadata["non_verifiable"]["registry_revision"],
                     instruction_as_shown=self._semantic_by_handle[handle]["instruction_as_shown"],
                 )
                 passed += int(bool(score))
@@ -358,35 +362,34 @@ class Episode:
             try:
                 checker = INSTRUCTION_DICT[cid](cid)
                 checker.build_description(**kwargs)
-                checked += 1
-                result["checked"] = True
                 result["passed"] = bool(response and response.strip() and checker.check_following(response))
-                passed += result["passed"]
             except Exception as error:
-                if semantic_episode:
-                    raise UnresolvedGradeError(
-                        "deterministic_check_failed",
-                        f"deterministic constraint {cid!r} did not produce a grade",
-                    ) from error
-                result["error"] = {"type": type(error).__name__, "message": str(error)}
+                raise UnresolvedGradeError(
+                    "deterministic_check_failed",
+                    f"deterministic constraint {cid!r} did not produce a grade",
+                ) from error
+            result["checked"] = True
+            passed += result["passed"]
             results.append(result)
 
-        reward = passed / checked if checked else 0.0
-        self.responses.append(response)
+        checked = len(constraints)
+        return {
+            "turn_idx": turn["turn_idx"],
+            "events": turn["events"],
+            "prompt": turn["rendered_prompt"],
+            "response": response,
+            "active_constraints": constraints,
+            "checks": results,
+            "checked": checked,
+            "passed": passed,
+            "reward": passed / checked if checked else 0.0,
+        }
+
+    def commit_turn(self, details: dict) -> tuple[str | None, float, bool, dict]:
+        reward = details["reward"]
+        self.responses.append(details["response"])
         self.rewards.append(reward)
-        self.details.append(
-            {
-                "turn_idx": turn["turn_idx"],
-                "events": turn["events"],
-                "prompt": turn["rendered_prompt"],
-                "response": response,
-                "active_constraints": turn["active_constraints"],
-                "checks": results,
-                "checked": checked,
-                "passed": passed,
-                "reward": reward,
-            }
-        )
+        self.details.append(details)
         self.index += 1
         done = self.index == len(self.turns)
         info = {"sample_id": self.sample_id, "turn_rewards": list(self.rewards), "turn_details": list(self.details)}

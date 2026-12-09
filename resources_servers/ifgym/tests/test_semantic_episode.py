@@ -227,7 +227,43 @@ def test_semantic_grade_is_required_before_episode_commit():
     assert semantic["status"] == "ok"
     assert semantic["score"] == 1
     assert semantic["provenance"]["request_sha256"] == "digest"
+    assert semantic["registry_revision"] == get_registry_revision()
+    assert semantic["rubric_sha256"] == get_instruction_metadata(semantic["constraint_id"]).rubric_sha256
     assert reward == 1.0
+
+
+def test_mixed_reward_counts_individual_constraints_equally():
+    row, handle = semantic_episode()
+    episode = Episode(row)
+    grade = {handle: JudgeResult("fail", 0)}
+    episode.step("A seed.", grade)
+
+    _, reward, _, info = episode.step("A bloom.", grade)
+
+    assert reward == pytest.approx(2 / 3)
+    assert info["turn_rewards"] == [0.5, pytest.approx(2 / 3)]
+
+
+@pytest.mark.parametrize("method", ["build_description", "check_following"])
+def test_verifiable_checker_error_leaves_entire_turn_ungraded(monkeypatch, method):
+    row = json.loads(DATA.read_text().splitlines()[0])["episode"]
+    episode = Episode(row)
+    checker = INSTRUCTION_DICT["punctuation:no_comma"]
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("checker exception")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(checker, method, crash)
+        with pytest.raises(UnresolvedGradeError) as failure:
+            episode.step("A seed, ready to plant.")
+        assert failure.value.code == "deterministic_check_failed"
+
+    assert episode.index == 0
+    assert episode.responses == episode.rewards == episode.details == []
+    _, reward, _, info = episode.step("A seed, ready to plant.")
+    assert reward == 0.5
+    assert info["turn_details"][0]["checked"] == 2
 
 
 def test_semantic_contract_hash_is_checked_at_reset():

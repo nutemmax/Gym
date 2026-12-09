@@ -34,7 +34,17 @@ from ifgym.instructions.instructions_registry import (
 )
 from resources_servers.gymnasium import EnvResetRequest, EnvResetResponse, GymnasiumServer, extract_text
 from resources_servers.ifgym.episode import EMPTY_ARTIFACT_SHA256, Episode, initial_user_text
-from resources_servers.ifgym.judge import JudgeAdapter, JudgeResult, UnresolvedGradeError
+from resources_servers.ifgym.judge import (
+    JudgeAdapter,
+    JudgeResult,
+    UnresolvedGradeError,
+    quality_context,
+    semantic_prefilter,
+)
+from resources_servers.ifgym.judge_prompts import QUALITY_SYSTEM_PROMPT
+from resources_servers.ifgym.reward import (
+    DEFAULT_QUALITY_BONUS, RewardMode, adequacy_gate, combine_reward, quality_gate,
+)
 
 
 CONTEXT_WINDOW_EXCEEDED_METADATA_KEY = "nemo_gym_context_window_exceeded"
@@ -50,11 +60,14 @@ class _StepFailure:
 
 class IFGymResourcesServerConfig(BaseResourcesServerConfig):
     max_total_sequence_length: PositiveInt
+    reward_mode: RewardMode = "c"
+    quality_bonus_weight: float = Field(default=DEFAULT_QUALITY_BONUS, ge=0, le=1)
     judge_enabled: bool = False
     judge_model_server: Optional[ModelServerRef] = None
     judge_max_concurrency: PositiveInt = 2
     judge_timeout_seconds: PositiveInt = Field(default=180, le=300)
     judge_max_attempts: PositiveInt = Field(default=2, le=4)
+    judge_max_tokens: PositiveInt = 128
     expected_annotations_sha256: str = EMPTY_ARTIFACT_SHA256
     expected_paraphrases_sha256: str = EMPTY_ARTIFACT_SHA256
     paraphrases_path: Optional[str] = None
@@ -132,7 +145,7 @@ class IFGymServer(GymnasiumServer):
         if initial_user_text(body.responses_create_params.model_dump(mode="json")) != initial_prompt:
             raise ValueError("initial user prompt does not match the episode")
         candidate = self._build_episode(episode)
-        if candidate.has_semantic_constraints:
+        if candidate.has_semantic_constraints or self.config.reward_mode != "c":
             self._get_judge_adapter()
         old_session_id = request.session.get(SESSION_ID_KEY)
         if old_session_id is not None:
@@ -164,6 +177,7 @@ class IFGymServer(GymnasiumServer):
                 max_concurrency=getattr(self.config, "judge_max_concurrency", 2),
                 timeout_seconds=getattr(self.config, "judge_timeout_seconds", 180),
                 max_attempts=getattr(self.config, "judge_max_attempts", 2),
+                max_tokens=getattr(self.config, "judge_max_tokens", 128),
             )
         return self._judge_adapter
 
@@ -174,7 +188,7 @@ class IFGymServer(GymnasiumServer):
         if not isinstance(episode_data, dict):
             raise ValueError("episode metadata is required")
         episode = self._build_episode(episode_data)
-        if episode.has_semantic_constraints:
+        if episode.has_semantic_constraints or getattr(self.config, "reward_mode", "c") != "c":
             self._get_judge_adapter()
         had_session = session_id in self.session_state
         self._invalidate_session(session_id)
@@ -208,6 +222,7 @@ class IFGymServer(GymnasiumServer):
 
     async def _score_semantic_constraints(self, episode: Episode, turn: dict, response: str) -> dict[str, JudgeResult]:
         contexts = {}
+        local_results = {}
         for constraint in turn["active_constraints"]:
             cid = constraint["constraint_id"]
             meta = get_instruction_metadata(cid)
@@ -216,6 +231,10 @@ class IFGymServer(GymnasiumServer):
             if not response or not response.strip():
                 continue
             handle = constraint["handle"]
+            local_result, emoji_structure = semantic_prefilter(cid, constraint.get("kwargs") or {}, response)
+            if local_result is not None:
+                local_results[handle] = local_result
+                continue
             row = episode._semantic_by_handle[handle]
             kwargs = dict(constraint.get("kwargs") or {})
             kwargs.update(
@@ -286,10 +305,11 @@ class IFGymServer(GymnasiumServer):
                     "candidate_response": response,
                     "relevant_history": history,
                     "binding_evidence": [],
+                    **({"emoji_structure": emoji_structure} if emoji_structure else {}),
                 },
             }
         if not contexts:
-            return {}
+            return local_results
         adapter = self._get_judge_adapter()
         tasks = {handle: asyncio.create_task(adapter.score(context)) for handle, context in contexts.items()}
         try:
@@ -300,7 +320,14 @@ class IFGymServer(GymnasiumServer):
                     task.cancel()
             await asyncio.gather(*tasks.values(), return_exceptions=True)
             raise
-        return {handle: task.result() for handle, task in tasks.items()}
+        return {**local_results, **{handle: task.result() for handle, task in tasks.items()}}
+
+    async def _score_quality(self, episode: Episode, turn: dict, answer: str):
+        context = quality_context(turn, episode.turns[:episode.index], episode.responses, answer)
+        label, score, provenance = await self._get_judge_adapter().score_quality(context)
+        return {"status": "ok", "verdict": label, "score": score, "provenance": provenance,
+                **({"reason": provenance["reason"]} if "reason" in provenance else {}),
+                "rubric_sha256": hashlib.sha256(QUALITY_SYSTEM_PROMPT.encode("utf-8")).hexdigest()}
 
     async def _step_unlocked(
         self, action: NeMoGymResponse, metadata: dict, session_id: str, episode: Episode, epoch: int
@@ -340,10 +367,37 @@ class IFGymServer(GymnasiumServer):
             )
 
         turn = episode.turns[episode.index]
-        judge_results = await self._score_semantic_constraints(episode, turn, answer)
-        if self._session_epochs.get(session_id, 0) != epoch or self.session_state.get(session_id) is not episode:
-            raise UnresolvedGradeError("stale_step", "episode changed while judge work was pending")
-        observation, reward, terminated, info = episode.step(answer, judge_results or None)
+        grading_component = "constraint"
+        try:
+            judge_results = await self._score_semantic_constraints(episode, turn, answer)
+            scored_turn = episode.score_turn(answer, judge_results or None)
+            c = scored_turn["reward"]
+            mode = getattr(self.config, "reward_mode", "c")
+            gate_open = quality_gate(c, mode)
+            grading_component = "quality"
+            quality = await self._score_quality(episode, turn, answer) if gate_open else None
+            q = quality["score"] if quality is not None else None
+            grading_component = "constraint"
+            if self._session_epochs.get(session_id, 0) != epoch or self.session_state.get(session_id) is not episode:
+                raise UnresolvedGradeError("stale_step", "episode changed while judge work was pending")
+            scored_turn.update(
+                constraint_score=c, quality=quality, quality_gate_open=gate_open,
+                adequacy=adequacy_gate(q, mode),
+                reward=combine_reward(c, q, mode, getattr(self.config, "quality_bonus_weight", DEFAULT_QUALITY_BONUS)),
+            )
+            observation, reward, terminated, info = episode.commit_turn(scored_turn)
+        except UnresolvedGradeError as error:
+            if error.code == "stale_step":
+                raise
+            return None, 0.0, False, True, {
+                "sample_id": episode.sample_id,
+                "turn_rewards": list(episode.rewards),
+                "turn_details": list(episode.details),
+                "truncation_reason": "unresolved_grade",
+                "grade_failure": {"code": error.code, "turn_idx": turn["turn_idx"],
+                                  **({"reason": error.reason} if error.reason is not None else {}),
+                                  **({"component": "quality"} if grading_component == "quality" else {})},
+            }
         if action.status == "incomplete" and details is not None and details.reason == "max_output_tokens":
             return None, reward, terminated, True, {**info, "truncation_reason": "max_output_tokens"}
         return observation, reward, terminated, False, info
@@ -404,13 +458,13 @@ class IFGymServer(GymnasiumServer):
                     request_task,
                 )
             try:
+                turn_index = episode.index
                 result = await self._step_unlocked(action, metadata, session_id, episode, epoch)
                 if isinstance(request_id, str):
                     self._step_receipts.setdefault(session_id, OrderedDict())[request_id] = (
                         fingerprint,
                         episode.instance_id,
-                        episode.index
-                        - (0 if result[3] and result[4].get("truncation_reason") == "context_exhausted" else 1),
+                        turn_index,
                         copy.deepcopy(result),
                     )
                     self._step_receipts[session_id].move_to_end(request_id)
@@ -452,7 +506,7 @@ class IFGymServer(GymnasiumServer):
         if not isinstance(episode_data, dict):
             raise ValueError("episode metadata is required")
         episode = Episode(episode_data)
-        if episode.has_semantic_constraints:
+        if episode.has_semantic_constraints or getattr(self.config, "reward_mode", "c") != "c":
             self._get_judge_adapter()
         had_session = session_id in self.session_state
         self._invalidate_session(session_id)
