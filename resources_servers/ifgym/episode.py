@@ -25,7 +25,7 @@ from ifgym.templates.single_turn_rules import (
     _capitalize_first_word_if_safe,
     _lowercase_first_word_if_safe,
 )
-from resources_servers.ifgym.judge import JudgeResult, UnresolvedGradeError
+from resources_servers.ifgym.judge import JudgeResult, UnresolvedGradeError, homonym_score_components
 
 
 EMPTY_ARTIFACT_SHA256 = sha256(b"").hexdigest()
@@ -107,7 +107,7 @@ class Episode:
         self.details: list[dict] = []
         self.index = 0
 
-    def _allowed_introduction_wordings(self, event: dict) -> dict[str, set[str]]:
+    def _allowed_introduction_wordings(self, event: dict, *, legacy_oxymoron: bool = False) -> dict[str, set[str]]:
         cid = event["constraint_id"]
         kwargs = dict(event.get("kwargs") or {})
         checker_kwargs = dict(kwargs)
@@ -119,7 +119,7 @@ class Episode:
             if key not in {"prompt_to_repeat", "previous_response", "previous_responses"}
         }
         phrases = {canonical}
-        for template in get_approved_phrasing_templates(cid):
+        for template in get_approved_phrasing_templates(cid, legacy_oxymoron=legacy_oxymoron):
             try:
                 phrases.add(template.format(**phrasing_kwargs))
             except (KeyError, ValueError) as error:
@@ -150,8 +150,11 @@ class Episode:
         contract = self.metadata.get("non_verifiable")
         if not isinstance(contract, dict) or contract.get("schema_version") != 1:
             raise ValueError("semantic episode requires non_verifiable metadata schema_version 1")
+        revision = contract.get("registry_revision")
+        legacy_oxymoron = revision == get_registry_revision(legacy_oxymoron=True)
+        if not legacy_oxymoron and revision != get_registry_revision():
+            raise ValueError("semantic metadata registry_revision does not match trusted runtime provenance")
         expected_provenance = {
-            "registry_revision": get_registry_revision(),
             "annotations_sha256": self.expected_annotations_sha256,
             "paraphrases_sha256": self.expected_paraphrases_sha256,
         }
@@ -180,7 +183,7 @@ class Episode:
                 if row.get("rubric_sha256") != expected_hash:
                     raise ValueError(f"semantic rubric hash is mismatched for handle {handle!r}")
                 shown = row.get("instruction_as_shown")
-                allowed_wordings = self._allowed_introduction_wordings(event)
+                allowed_wordings = self._allowed_introduction_wordings(event, legacy_oxymoron=legacy_oxymoron)
                 base_phrases = allowed_wordings.get(shown) if isinstance(shown, str) else None
                 prompt = turn.get("rendered_prompt", "")
                 rendered_constraints = turn.get("rendered_constraints", [])
@@ -245,7 +248,7 @@ class Episode:
             self.responses[-1] if self.responses else None, self.responses, self._counting_responses,
         )
         grades = iter(deterministic_grades)
-        passed = 0
+        credit = 0
         results = []
         for constraint in constraints:
             cid = constraint["constraint_id"]
@@ -267,11 +270,15 @@ class Episode:
                         raise UnresolvedGradeError("invalid_grade", f"judge result for {handle!r} is invalid")
                     provenance = dict(grade.provenance)
                     provenance["status"] = "ok"
+                if cid == "nonverifiable:homonym_two_senses":
+                    components = homonym_score_components(kwargs, response, distinct_meanings=bool(score))
+                    result.update(components)
+                    score = sum(components.values())
                 result.update(
                     verifier_type="llm_judge",
                     status=provenance["status"],
                     score=score,
-                    passed=bool(score),
+                    passed=score == 1,
                     checked=True,
                     provenance=provenance,
                     rubric_version=self._semantic_by_handle[handle]["rubric_version"],
@@ -279,7 +286,7 @@ class Episode:
                     registry_revision=self.metadata["non_verifiable"]["registry_revision"],
                     instruction_as_shown=self._semantic_by_handle[handle]["instruction_as_shown"],
                 )
-                passed += int(bool(score))
+                credit += score
                 results.append(result)
                 continue
 
@@ -289,7 +296,7 @@ class Episode:
                     "deterministic_check_failed",
                     f"deterministic constraint {cid!r} did not produce a grade",
                 ) from grade.error
-            passed += grade.passed
+            credit += grade.passed
             results.append({
                 **constraint, "effective_kwargs": grade.kwargs, "checked": grade.checked, "passed": grade.passed,
             })
@@ -304,8 +311,8 @@ class Episode:
             "active_constraints": constraints,
             "checks": results,
             "checked": checked,
-            "passed": passed,
-            "reward": passed / checked if checked else 0.0,
+            "passed": credit,
+            "reward": credit / checked if checked else 0.0,
         }
 
     def commit_turn(self, details: dict) -> tuple[str | None, float, bool, dict]:

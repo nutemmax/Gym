@@ -216,6 +216,24 @@ def quality_chat_request(context: Mapping[str, Any]) -> dict[str, Any]:
     return request
 
 
+def homonym_count_met(parameters: Mapping[str, Any], answer: str | None) -> bool:
+    word = parameters.get("word")
+    if not isinstance(word, str) or not re.fullmatch(r"\w+", word) or not isinstance(answer, str):
+        raise UnresolvedGradeError("invalid_context", "homonym check requires a word and candidate text")
+    matches = re.finditer(rf"(?<!\w){re.escape(word)}(?!\w)", answer, flags=re.IGNORECASE)
+    return next(matches, None) is not None and next(matches, None) is not None
+
+
+def homonym_score_components(
+    parameters: Mapping[str, Any], answer: str, distinct_meanings: bool,
+) -> dict[str, float]:
+    count_met = homonym_count_met(parameters, answer)
+    return {
+        "count_score": 0.5 * count_met,
+        "meaning_score": 0.5 * (count_met and distinct_meanings),
+    }
+
+
 def semantic_prefilter(
     constraint_id: str, parameters: Mapping[str, Any], answer: str | None
 ) -> tuple[JudgeResult | None, dict[str, Any]]:
@@ -235,18 +253,14 @@ def semantic_prefilter(
             verdict="fail", score=0,
             provenance={"method": "emoji_structure_prefilter", "reason": reason},
         ), {}
-    word = parameters.get("word")
-    if not isinstance(word, str) or not re.fullmatch(r"\w+", word) or not isinstance(answer, str):
-        raise UnresolvedGradeError("invalid_context", "homonym check requires a word and candidate text")
-    matches = re.finditer(rf"(?<!\w){re.escape(word)}(?!\w)", answer, flags=re.IGNORECASE)
-    if next(matches, None) is not None and next(matches, None) is not None:
+    if homonym_count_met(parameters, answer):
         return None, {}
     return JudgeResult(
         verdict="fail",
         score=0,
         provenance={
             "method": "whole_word_prefilter",
-            "reason": f"The exact word {word!r} occurs fewer than twice.",
+            "reason": f"The exact word {parameters['word']!r} occurs fewer than twice.",
         },
     ), {}
 

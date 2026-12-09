@@ -11,27 +11,27 @@ from ifgym.instructions.instructions_registry import INSTRUCTION_DICT, get_instr
 from ifgym.instructions.instructions_util import count_sentences
 
 from resources_servers.ifgym.episode import EMPTY_ARTIFACT_SHA256, Episode
-from resources_servers.ifgym.judge import JudgeResult, UnresolvedGradeError, quality_context
+from resources_servers.ifgym.judge import JudgeResult, UnresolvedGradeError, quality_context, semantic_prefilter
 
 
 DATA = Path(__file__).parents[1] / "data/example.jsonl"
 
 
-def semantic_episode():
+def semantic_episode(cid="nonverifiable:explain_for_child", kwargs=None):
     row = json.loads(DATA.read_text().splitlines()[0])["episode"]
-    cid = "nonverifiable:explain_for_child"
+    kwargs = kwargs or {}
     handle = row["turns"][0]["active_constraints"][0]["handle"]
     for turn in row["turns"]:
         for event in turn["events"]:
             if event.get("handle") == handle:
                 event["constraint_id"] = cid
-                event["kwargs"] = {}
+                event["kwargs"] = kwargs
         for constraint in turn["active_constraints"]:
             if constraint.get("handle") == handle:
                 constraint["constraint_id"] = cid
-                constraint["kwargs"] = {}
+                constraint["kwargs"] = kwargs
     info = get_instruction_metadata(cid)
-    shown = INSTRUCTION_DICT[cid](cid).build_description()
+    shown = INSTRUCTION_DICT[cid](cid).build_description(**kwargs)
     row["turns"][0]["rendered_prompt"] += " " + shown
     row["turns"][0]["rendered_constraints"] = [{"constraint_id": cid, "text": shown}]
     row["metadata"]["non_verifiable"] = {
@@ -121,6 +121,45 @@ def test_homonym_approved_templates_are_formatted_from_event_arguments():
     assert templates
     assert all(template.format(word="bank") in allowed for template in templates)
     assert all("{word}" not in wording for wording in allowed)
+
+
+@pytest.mark.parametrize(("answer", "verdict", "expected"), [
+    ("Put sheets beside the sheet.", "fail", 0),
+    ("The SHEET is blue. Fold the sheet.", "fail", 0.5),
+    ("Fold the sheet. Put a sheet of paper on top.", "pass", 1),
+    ("Fold the sheet. Put a sheet of paper and another sheet of paper on top.", "pass", 1),
+])
+def test_homonym_gives_count_and_meaning_half_credit(answer, verdict, expected):
+    cid = "nonverifiable:homonym_two_senses"
+    kwargs = {"word": "sheet"}
+    row, handle = semantic_episode(cid, kwargs)
+    episode = Episode(row)
+    local_grade, _ = semantic_prefilter(cid, kwargs, answer)
+    assert (local_grade is not None) == (expected == 0)
+    grade = local_grade or JudgeResult(verdict, int(verdict == "pass"))
+    episode.step(answer, {handle: grade})
+    detail = episode.score_turn("Bloom. " + answer, {handle: grade})
+    homonym = next(check for check in detail["checks"] if check["handle"] == handle)
+    assert homonym["count_score"] == (0.5 if expected else 0)
+    assert homonym["meaning_score"] == (0.5 if expected == 1 else 0)
+    assert homonym["passed"] == (expected == 1)
+    assert homonym["score"] == expected
+    assert detail["checked"] == 3
+    assert detail["reward"] == pytest.approx((2 + expected) / 3)
+
+
+def test_legacy_oxymoron_phrasing_matches_its_registry_revision():
+    cid = "nonverifiable:include_oxymoron"
+    row, handle = semantic_episode(cid)
+    old = get_approved_phrasing_templates(cid, legacy_oxymoron=True)[2]
+    contract = row["metadata"]["non_verifiable"]
+    contract["constraints_by_handle"][handle]["instruction_as_shown"] = old
+    row["turns"][0]["rendered_prompt"] += " " + old
+    row["turns"][0]["rendered_constraints"] = [{"constraint_id": cid, "text": old}]
+    with pytest.raises(ValueError, match="registered template"):
+        Episode(row)
+    contract["registry_revision"] = get_registry_revision(legacy_oxymoron=True)
+    Episode(row)
 
 
 def test_semantic_grade_is_required_before_episode_commit():
