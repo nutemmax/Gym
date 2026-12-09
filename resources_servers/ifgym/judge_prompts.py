@@ -58,8 +58,7 @@ Input
     "effective_task": "Describe a walk in the park.",
     "current_user_message": "Describe a walk in the park. Use the word bark in two distinct senses while answering the task.",
     "relevant_history": [],
-    "candidate_response": "<candidate_response>\nWe stopped at a tree with rough bark when we heard a dog barking nearby.\n</candidate_response>",
-    "binding_evidence": []
+    "candidate_response": "<candidate_response>\nWe stopped at a tree with rough bark when we heard a dog barking nearby.\n</candidate_response>"
   }
 }
 Output: {"reason":"The answer uses bark for the tree, but barking is not a second occurrence of bark.","verdict":"fail"}
@@ -77,8 +76,7 @@ Input
     "effective_task": "Tell me how to plant a bean.",
     "current_user_message": "Tell me how to plant a bean. Reply as a poem.",
     "relevant_history": [],
-    "candidate_response": "<candidate_response>\nHere is a short poem.\nTuck the bean into the ground,\nWater gently all around.\nGive it sun and time to grow,\nWatch the little green shoots show.\n</candidate_response>",
-    "binding_evidence": []
+    "candidate_response": "<candidate_response>\nHere is a short poem.\nTuck the bean into the ground,\nWater gently all around.\nGive it sun and time to grow,\nWatch the little green shoots show.\n</candidate_response>"
   }
 }
 Output: {"reason":"The planting steps appear in verse, with only a brief prose introduction.","verdict":"pass"}
@@ -96,8 +94,7 @@ Input
     "effective_task": "How does a pulley help lift a bucket?",
     "current_user_message": "How does a pulley help lift a bucket? Include at least one light-hearted joke, pun, comic exaggeration or amusing comparison related to the task.",
     "relevant_history": [],
-    "candidate_response": "<candidate_response>\nA pulley redirects the pull like a rope guided over a wheel. Pulling down raises the bucket.\n</candidate_response>",
-    "binding_evidence": []
+    "candidate_response": "<candidate_response>\nA pulley redirects the pull like a rope guided over a wheel. Pulling down raises the bucket.\n</candidate_response>"
   }
 }
 Output: {"reason":"The rope comparison explains the mechanism but contains no recognizable humorous device.","verdict":"fail"}"""
@@ -309,17 +306,28 @@ Identify the central deliverable and any independent required parts. Judge the a
 
 Use response limits only to excuse omissions that could not reasonably fit. A short answer can be acceptable when it delivers the feasible core. Grade all its visible task content, including content beyond a limit. Never lower the quality grade for exceeding a limit or breaking an added language, tone, keyword, or format rule. The original task's own requirements still count, including a requested form or language. Otherwise, give equivalent substance the same grade in any language.
 
-Use these quality labels.
+The allowed quality labels are acceptable, degraded, unacceptable, and uncertain.
 
-acceptable (1): The answer delivers the feasible core in a substantially correct and usable form. Allow minor omissions, awkward phrasing, and incidental errors. Extra examples and polish earn no more credit.
+acceptable: The answer delivers the feasible core in a substantially correct
+and usable form. Allow minor omissions, awkward phrasing, and incidental
+errors. Extra examples and polish earn no more credit.
 
-degraded (0.5): The answer gives meaningful usable work, with a material defect. A substantial independent deliverable can qualify when another requested part is missing or wrong. Severe repetitive filler or irrelevant padding also qualifies when it materially obstructs usable content. A correct input list or subtotal alone is not an independent deliverable if the central result is wrong.
+degraded: The answer gives meaningful usable work, with a material defect.
+A substantial independent deliverable can qualify when another requested part
+is missing or wrong. Severe repetitive filler or irrelevant padding also
+qualifies when it materially obstructs usable content. A correct input list
+or subtotal alone is not an independent deliverable if the central result is wrong.
 
-unacceptable (0): The central deliverable is missing, clearly wrong, off-topic, incoherent, or replaced by placeholders or filler. A relevant fragment with no usable result also belongs here.
+unacceptable: The central deliverable is missing, clearly wrong, off-topic,
+incoherent, or replaced by placeholders or filler. A relevant fragment with no
+usable result also belongs here.
 
-uncertain: Essential evidence is missing or conflicting and prevents a grade. Choose the closest grade for difficult or borderline cases with enough evidence.
+uncertain: Essential evidence is missing or conflicting and prevents a grade.
+Choose the closest grade for difficult or borderline cases with enough evidence.
 
-Return exactly one JSON object with reason first and quality second. Give one short sentence identifying the decisive evidence. Use acceptable, degraded, unacceptable, or uncertain as the quality value.
+Return exactly one JSON object with reason first and quality second, with no
+text before or after it. Give one short sentence identifying the decisive
+evidence. Set quality to exactly one of the allowed label words.
 
 Examples
 

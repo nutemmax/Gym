@@ -122,7 +122,6 @@ def test_constraint_examples_match_the_rendered_request(example):
             "current_user_message": "Assess this plan. Keep the tone respectful.",
             "relevant_history": [],
             "candidate_response": "The plan needs more time.",
-            "binding_evidence": [],
         },
     }
     actual = json.loads(chat_request(context)["messages"][1]["content"])
@@ -134,12 +133,6 @@ def test_constraint_examples_match_the_rendered_request(example):
     }
     assert len(context["target"]) == 9
     assert list(json.loads(output_json)) == ["reason", "verdict"]
-
-
-def test_constraint_request_preserves_preference_binding():
-    binding = {"origin_turn": 1, "preference": "Use the train."}
-    request = chat_request({"target": {"preference_binding": binding, "handle": "h1"}})
-    assert json.loads(request["messages"][1]["content"]) == {"target": {"preference_binding": binding}}
 
 
 def test_adapter_deadline_fails_without_numeric_score():
@@ -549,6 +542,7 @@ def test_quality_labels_are_strictly_mapped(label, score):
 @pytest.mark.parametrize("content", [
     '{"quality":"uncertain"}', '{"quality":[]}', '{"quality":"acceptable","extra":1}',
     '{"quality":"acceptable","quality":"degraded"}', '{"quality":"strong"}', '{"quality":"adequate"}',
+    '{"quality":"acceptable (1)"}', '{"quality":1}',
 ])
 def test_quality_unresolved_is_not_a_numeric_score(content):
     with pytest.raises(UnresolvedGradeError):

@@ -263,17 +263,13 @@ class IFGymServer(GymnasiumServer):
                 )
             history = []
             if cid.startswith("history:"):
-                if cid == "history:respect_prior_user_preference":
-                    binding = row["preference_binding"]
-                    start = binding["origin_turn"] - 1
-                else:
-                    start = 0 if getattr(cls, "USES_FULL_HISTORY", False) else max(0, episode.index - 1)
+                start = 0 if getattr(cls, "USES_FULL_HISTORY", False) else max(0, episode.index - 1)
                 for prior_index in range(start, episode.index):
                     previous = episode.turns[prior_index]
                     history.append(
                         {"turn": previous["turn_idx"], "role": "user", "content": previous["rendered_prompt"]}
                     )
-                    if cid != "history:respect_prior_user_preference" and prior_index < len(episode.responses):
+                    if prior_index < len(episode.responses):
                         history.append(
                             {
                                 "turn": previous["turn_idx"],
@@ -292,11 +288,6 @@ class IFGymServer(GymnasiumServer):
                     "registry_revision": episode.metadata["non_verifiable"]["registry_revision"],
                     "parameters": dict(constraint.get("kwargs") or {}),
                     "instruction_as_shown": row["instruction_as_shown"],
-                    **(
-                        {"preference_binding": row["preference_binding"]}
-                        if cid == "history:respect_prior_user_preference"
-                        else {}
-                    ),
                 },
                 "evidence": {
                     "current_turn": turn["turn_idx"],
@@ -304,7 +295,6 @@ class IFGymServer(GymnasiumServer):
                     "current_user_message": turn["rendered_prompt"],
                     "candidate_response": response,
                     "relevant_history": history,
-                    "binding_evidence": [],
                     **({"emoji_structure": emoji_structure} if emoji_structure else {}),
                 },
             }
