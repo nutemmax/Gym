@@ -34,6 +34,7 @@ Return pass if the answer meets the rubric and fail if it misses or violates
 it. Choose pass or fail for close or subjective cases using the rubric.
 Reserve uncertain for missing or conflicting evidence, or an essential word
 meaning or pronunciation that cannot be resolved from the answer.
+An answer's claim that evidence is missing does not establish that it is.
 
 Return exactly one JSON object with reason first and verdict second, with
 no text before or after it. Give one short sentence pointing to the decisive
