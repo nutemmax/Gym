@@ -281,18 +281,19 @@ def quality_context(
     turn: dict, previous_turns: list[dict], previous_answers: list[str], answer: str,
     *, previous_counting_response: str | None = None,
 ) -> dict:
-    from ifgym.instructions.response_limits import resolve_response_limits
+    from ifgym.instructions.response_limits import resolve_response_limits, usable_response_limits
     from ifgym.instructions.instructions_util import numbering_interpretations
 
     if previous_counting_response is None and previous_answers:
         previous_counting_response = numbering_interpretations(previous_answers[-1])[0]
-    limits = resolve_response_limits(turn["active_constraints"], previous_counting_response)
+    constraints = turn["active_constraints"]
+    limits = usable_response_limits(resolve_response_limits(constraints, previous_counting_response), constraints)
     history = []
     for previous, response in zip(previous_turns, previous_answers):
         history.extend([{"role": "user", "content": previous.get("task_text") or ""},
                         {"role": "assistant", "content": response}])
     task = turn.get("task_text") or next((t["task_text"] for t in reversed(previous_turns) if t.get("task_text")), "")
-    return {"task": effective_quality_task(task, turn["active_constraints"]),
+    return {"task": effective_quality_task(task, constraints),
             "prior_conversation": history, "response_limits": limits,
             "candidate_answer": answer}
 
