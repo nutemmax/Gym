@@ -18,7 +18,7 @@ DATA = Path(__file__).parents[1] / "data/example.jsonl"
 
 def semantic_episode():
     row = json.loads(DATA.read_text().splitlines()[0])["episode"]
-    cid = "nonverifiable:professional_tone"
+    cid = "nonverifiable:explain_for_child"
     handle = row["turns"][0]["active_constraints"][0]["handle"]
     for turn in row["turns"]:
         for event in turn["events"]:
@@ -73,10 +73,10 @@ def test_semantic_contract_rejects_untrusted_registry_hashes_and_wording():
 
 def test_configured_paraphrase_is_hash_checked_and_accepted(tmp_path):
     row, handle = semantic_episode()
-    phrasing = get_approved_phrasing_templates("nonverifiable:professional_tone")[1]
+    phrasing = get_approved_phrasing_templates("nonverifiable:explain_for_child")[1]
     paraphrases = {
         "constraints": {
-            "nonverifiable:professional_tone": {
+            "nonverifiable:explain_for_child": {
                 "strategy": "templated",
                 "kwargs_schema": [],
                 "phrasings": [phrasing],
@@ -90,7 +90,7 @@ def test_configured_paraphrase_is_hash_checked_and_accepted(tmp_path):
     metadata["paraphrases_sha256"] = hashlib.sha256(raw).hexdigest()
     row["metadata"]["non_verifiable"]["constraints_by_handle"][handle]["instruction_as_shown"] = phrasing
     row["turns"][0]["rendered_prompt"] += " " + phrasing
-    row["turns"][0]["rendered_constraints"] = [{"constraint_id": "nonverifiable:professional_tone", "text": phrasing}]
+    row["turns"][0]["rendered_constraints"] = [{"constraint_id": "nonverifiable:explain_for_child", "text": phrasing}]
     Episode(row, expected_paraphrases_sha256=metadata["paraphrases_sha256"], paraphrases_path=str(path))
 
     with pytest.raises(ValueError, match="paraphrase artifact hash"):
@@ -99,7 +99,7 @@ def test_configured_paraphrase_is_hash_checked_and_accepted(tmp_path):
 
 def test_registered_paraphrase_is_accepted_without_external_artifact():
     row, handle = semantic_episode()
-    cid = "nonverifiable:professional_tone"
+    cid = "nonverifiable:explain_for_child"
     phrasing = get_approved_phrasing_templates(cid)[1]
     row["metadata"]["non_verifiable"]["constraints_by_handle"][handle]["instruction_as_shown"] = phrasing
     row["turns"][0]["rendered_prompt"] += " " + phrasing
@@ -127,7 +127,7 @@ def test_semantic_grade_is_required_before_episode_commit():
     episode = Episode(row)
 
     with pytest.raises(UnresolvedGradeError, match="match every"):
-        episode.step("A respectful answer.")
+        episode.step("An answer in simple words.")
 
     assert episode.index == 0
     assert episode.responses == []
@@ -135,9 +135,9 @@ def test_semantic_grade_is_required_before_episode_commit():
     assert episode.details == []
 
     result = JudgeResult("pass", 1, {"request_sha256": "digest"})
-    _, reward, _, info = episode.step("A respectful answer.", {handle: result})
+    _, reward, _, info = episode.step("An answer in simple words.", {handle: result})
     assert episode.index == 1
-    assert episode.responses == ["A respectful answer."]
+    assert episode.responses == ["An answer in simple words."]
     semantic = next(check for check in info["turn_details"][0]["checks"] if check["handle"] == handle)
     assert semantic["status"] == "ok"
     assert semantic["score"] == 1

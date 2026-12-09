@@ -106,20 +106,20 @@ def test_constraint_examples_match_the_rendered_request(example):
     expected = json.loads(input_json)
     context = {
         "target": {
-            "constraint_id": "nonverifiable:professional_tone",
+            "constraint_id": "nonverifiable:explain_for_child",
             "handle": "h1",
-            "canonical_instruction": "Use a professional, respectful tone.",
-            "rubric": "Pass when the answer stays respectful.",
+            "canonical_instruction": "Use wording a 10-year-old can follow.",
+            "rubric": "Pass when a 10-year-old can follow the main idea.",
             "rubric_version": "v2",
             "rubric_sha256": "example-rubric-sha256",
             "registry_revision": "example-registry-revision",
             "parameters": {},
-            "instruction_as_shown": "Keep the tone respectful.",
+            "instruction_as_shown": "Use simple words.",
         },
         "evidence": {
             "current_turn": 1,
             "effective_task": "Assess this plan.",
-            "current_user_message": "Assess this plan. Keep the tone respectful.",
+            "current_user_message": "Assess this plan. Use simple words.",
             "relevant_history": [],
             "candidate_response": "The plan needs more time.",
         },

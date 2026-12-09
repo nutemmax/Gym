@@ -40,7 +40,7 @@ from responses_api_agents.ifgym_agent.app import IFGymAgent
 
 
 DATA = Path(__file__).parents[1] / "data/example.jsonl"
-SEMANTIC_ID = "nonverifiable:professional_tone"
+SEMANTIC_ID = "nonverifiable:explain_for_child"
 
 
 def semantic_row(*, one_turn=False):
@@ -146,7 +146,7 @@ def make_server(*, gate=False, error=None, judge_enabled=True):
 
 def test_each_active_semantic_constraint_gets_its_own_judge_request():
     async def run():
-        constraint_ids = (SEMANTIC_ID, "nonverifiable:warm_encouraging")
+        constraint_ids = (SEMANTIC_ID, "nonverifiable:technical_explanation")
         rows = {
             cid: {
                 "rubric_sha256": get_instruction_metadata(cid).rubric_sha256,
