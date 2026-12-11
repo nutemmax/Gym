@@ -98,7 +98,7 @@ def test_relative_limits_use_actual_rollout_and_checker_word_count():
         "max_words": 3,
         "paragraph_count": 3,
         "sentences_per_paragraph": 3,
-        "tokens_per_sentence": 2,
+        "words_per_sentence": 2,
     }
     context = quality_context({"task_text": "Continue", "active_constraints": constraints}, [],
                               ["Older short reply", "One two-three, four."], "Finished.")
