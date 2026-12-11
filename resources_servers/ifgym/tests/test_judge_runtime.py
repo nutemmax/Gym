@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 import asyncio
+from hashlib import sha256
 import json
 import sys
 from pathlib import Path
@@ -142,6 +143,20 @@ def make_server(*, gate=False, error=None, judge_enabled=True):
     server = IFGymServer(config=config, server_client=MagicMock(spec=ServerClient))
     server._judge_adapter = GateJudge(gate=gate, error=error)
     return server, server._judge_adapter
+
+
+def test_reset_validates_configured_paraphrase_artifact(tmp_path):
+    path = tmp_path / "paraphrases.json"
+    path.write_text('{"constraints": {}}\n')
+    artifact_hash = sha256(path.read_bytes()).hexdigest()
+    row, _ = semantic_row()
+    row["episode"]["metadata"]["non_verifiable"]["paraphrases_sha256"] = artifact_hash
+    server, _ = make_server()
+    server.config.paraphrases_path = str(path)
+    server.config.expected_paraphrases_sha256 = artifact_hash
+
+    asyncio.run(server.reset({"episode": row["episode"]}, "session"))
+    assert server.session_state["session"].expected_paraphrases_sha256 == artifact_hash
 
 
 def test_each_active_semantic_constraint_gets_its_own_judge_request():

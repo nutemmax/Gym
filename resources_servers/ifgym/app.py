@@ -498,7 +498,7 @@ class IFGymServer(GymnasiumServer):
         episode_data = metadata.get("episode")
         if not isinstance(episode_data, dict):
             raise ValueError("episode metadata is required")
-        episode = Episode(episode_data)
+        episode = self._build_episode(episode_data)
         if episode.has_semantic_constraints or getattr(self.config, "reward_mode", "c") != "c":
             self._get_judge_adapter()
         had_session = session_id in self.session_state
