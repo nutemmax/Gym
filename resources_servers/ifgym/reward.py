@@ -7,6 +7,7 @@ from typing import Literal
 RewardMode = Literal[
     "c", "interpolate", "product", "gate_50_interpolate", "gate_50_product",
     "gate_75_interpolate", "gate_75_product", "qbonus", "cpos_qbonus", "c50_qbonus",
+    "cgt50_qfull", "cgt50_constbonus",
 ]
 
 BONUS_MODES = {"qbonus", "cpos_qbonus", "c50_qbonus"}
@@ -15,11 +16,13 @@ _C_TOLERANCE = 1e-9
 
 
 def quality_gate(c: float, mode: RewardMode) -> bool:
+    if mode == "cgt50_qfull":
+        return c > 0.5 + _C_TOLERANCE
     if mode == "c50_qbonus":
         return c >= 0.5 - _C_TOLERANCE
     if mode == "cpos_qbonus":
         return c > _C_TOLERANCE
-    return mode != "c"
+    return mode not in {"c", "cgt50_constbonus"}
 
 
 def adequacy_gate(q: float | None, mode: RewardMode) -> float | None:
@@ -33,10 +36,14 @@ def adequacy_gate(q: float | None, mode: RewardMode) -> float | None:
 
 
 def combine_reward(c: float, q: float | None, mode: RewardMode, lam: float = DEFAULT_QUALITY_BONUS) -> float:
+    if mode == "cgt50_constbonus":
+        return c + 0.5 * (c > 0.5 + _C_TOLERANCE)
     if not quality_gate(c, mode):
         return c
     if q is None:
         raise ValueError("this reward requires a resolved quality score")
+    if mode == "cgt50_qfull":
+        return c + q
     if mode in BONUS_MODES:
         return c + lam * q
     adequacy = adequacy_gate(q, mode)

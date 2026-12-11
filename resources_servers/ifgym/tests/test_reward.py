@@ -26,3 +26,17 @@ def test_half_gate_tolerates_rounding_and_requires_resolved_q():
     assert combine_reward(c, 0.5, "c50_qbonus", lam=0.1) == pytest.approx(c + 0.05)
     with pytest.raises(ValueError, match="resolved quality"):
         combine_reward(c, None, "c50_qbonus")
+
+
+@pytest.mark.parametrize("c", [0, 0.49, 0.5, 0.51, 1])
+def test_strict_half_bonus_modes(c):
+    open_gate = c > 0.5
+    assert quality_gate(c, "cgt50_qfull") is open_gate
+    assert combine_reward(c, 1, "cgt50_qfull", lam=0.2) == pytest.approx(c + open_gate)
+    assert combine_reward(c, None, "cgt50_constbonus") == pytest.approx(c + 0.5 * open_gate)
+    assert not quality_gate(c, "cgt50_constbonus")
+    if open_gate:
+        with pytest.raises(ValueError, match="resolved quality"):
+            combine_reward(c, None, "cgt50_qfull")
+    else:
+        assert combine_reward(c, None, "cgt50_qfull") == c
