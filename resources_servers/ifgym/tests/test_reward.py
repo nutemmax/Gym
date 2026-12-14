@@ -40,3 +40,15 @@ def test_strict_half_bonus_modes(c):
             combine_reward(c, None, "cgt50_qfull")
     else:
         assert combine_reward(c, None, "cgt50_qfull") == c
+
+
+@pytest.mark.parametrize("c", [0, 0.5, 0.51, 1])
+@pytest.mark.parametrize("q", [0, 0.5, 1])
+def test_half_weight_strict_quality_bonus(c, q):
+    assert quality_gate(c, "cgt50_qhalf") is (c > 0.5)
+    assert combine_reward(c, q, "cgt50_qhalf") == pytest.approx(c + 0.5 * q * (c > 0.5))
+    if c <= 0.5:
+        assert combine_reward(c, None, "cgt50_qhalf") == c
+    else:
+        with pytest.raises(ValueError, match="resolved quality"):
+            combine_reward(c, None, "cgt50_qhalf")
