@@ -296,8 +296,8 @@ def quality_context(
     *, previous_counting_response: str | None = None,
 ) -> dict:
     from ifgym.instructions.instructions_util import numbering_interpretations
+    from ifgym.instructions.instructions_registry import INSTRUCTION_DICT, history_instruction_kwargs
     from ifgym.instructions.response_limits import (
-        describe_response_limits,
         resolve_response_limits,
         usable_response_limits,
     )
@@ -310,21 +310,12 @@ def quality_context(
         resolve_response_limits(constraints, previous_counting_response, previous_bullet_answer=previous_answer),
         constraints,
     )
-    rendered_by_turn = {
-        item.get("turn_idx"): {
-            row.get("constraint_id"): row["text"]
-            for row in item.get("rendered_constraints") or []
-            if isinstance(row, dict) and isinstance(row.get("text"), str)
-        }
-        for item in [*previous_turns, turn]
-    }
-    descriptions = [
-        description
-        for constraint in constraints
-        if (description := rendered_by_turn.get(
-            constraint.get("introduced_at", turn.get("turn_idx")), {},
-        ).get(constraint["constraint_id"]))
-    ] or describe_response_limits(limits)
+    descriptions = []
+    for constraint in constraints:
+        cid = constraint["constraint_id"]
+        kwargs = dict(constraint.get("kwargs") or {})
+        kwargs.update(history_instruction_kwargs(cid, previous_answer, previous_answers))
+        descriptions.append(INSTRUCTION_DICT[cid](cid).build_description(**kwargs))
     response_limits = {**limits, "descriptions": descriptions} if descriptions else limits
     history = []
     for previous, response in zip(previous_turns, previous_answers):

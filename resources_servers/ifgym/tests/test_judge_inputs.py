@@ -122,6 +122,6 @@ def test_quality_sends_full_answer_without_compliance_signals():
     assert evidence == {
         "task": "Explain why shadows move.",
         "prior_conversation": [],
-        "response_limits": {"max_words": 8, "descriptions": ["At most 8 words are available for the deliverable."]},
+        "response_limits": {"max_words": 8, "descriptions": [checker.build_description(**bounds)]},
         "candidate_answer": f"<candidate_answer>\n{answer}\n</candidate_answer>",
     }

@@ -172,7 +172,10 @@ def test_quality_payload_tracks_carried_and_revoked_bullet_limits():
     }
 
     for index, expected in ((2, {
-        "bullet_count": 2, "descriptions": [phrasing],
+        "bullet_count": 2,
+        "descriptions": [
+            "Your answer must contain exactly 2 bullet points. Use markdown bullet syntax, for example:\n* Example item",
+        ],
     }), (3, {})):
         turn = {"turn_idx": index, "task_text": task, "active_constraints": [asdict(c) for c in schedule[index]]}
         request = quality_chat_request(quality_context(turn, [introduction], ["Hello!"], "The area is 30 square centimeters."))
@@ -196,7 +199,7 @@ def test_quality_payload_includes_structured_bullet_limits(constraint_id, kwargs
     )
     request = quality_chat_request(context)
     limits = json.loads(request["messages"][1]["content"])["response_limits"]
-    assert len(limits.pop("descriptions")) == len(expected)
+    assert len(limits.pop("descriptions")) == 1
     assert limits == expected
 
 
