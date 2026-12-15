@@ -3,6 +3,18 @@ import pytest
 from resources_servers.ifgym.reward import BONUS_MODES, combine_reward, quality_gate
 
 
+@pytest.mark.parametrize("q", [0, 0.5, 1])
+def test_strict_eighty_percent_quality_bonus(q):
+    for c in (0, 0.75, 0.8):
+        assert not quality_gate(c, "cgt80_qfull")
+        assert combine_reward(c, None, "cgt80_qfull") == c
+    for c in (5 / 6, 1):
+        assert quality_gate(c, "cgt80_qfull")
+        assert combine_reward(c, q, "cgt80_qfull") == pytest.approx(c + q)
+    with pytest.raises(ValueError, match="resolved quality"):
+        combine_reward(1, None, "cgt80_qfull")
+
+
 @pytest.mark.parametrize("mode", sorted(BONUS_MODES))
 @pytest.mark.parametrize("q", [0, 0.25, 0.5, 0.75, 1])
 def test_quality_bonus_never_reverses_constraint_progress(mode, q):
