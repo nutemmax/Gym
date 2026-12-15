@@ -231,11 +231,114 @@ def test_adapter_deadline_fails_without_numeric_score():
             await asyncio.sleep(0.02)
 
     async def run():
-        adapter = JudgeAdapter(SlowClient(), timeout_seconds=0.001)
+        adapter = JudgeAdapter(SlowClient(), timeout_seconds=0.001, max_attempts=1)
         with pytest.raises(UnresolvedGradeError, match="deadline") as error:
             await adapter.score({"target": "contract"})
         assert error.value.code == "timeout"
         assert not hasattr(error.value, "score")
+
+    asyncio.run(run())
+
+
+def test_adapter_separates_queue_wait_from_request_deadline(monkeypatch):
+    from resources_servers.ifgym import judge
+
+    async def ignore_status(_response):
+        pass
+
+    async def get_json(response):
+        return response
+
+    class FastClient:
+        async def post(self, **_kwargs):
+            return completion('{"verdict":"pass"}')
+
+    async def run():
+        monkeypatch.setattr(judge, "_raise_for_status", ignore_status)
+        monkeypatch.setattr(judge, "_get_response_json", get_json)
+        adapter = JudgeAdapter(FastClient(), max_concurrency=1, timeout_seconds=0.02)
+        async with adapter.semaphore:
+            pending = asyncio.create_task(adapter.score({"target": "rubric"}))
+            await asyncio.sleep(0.05)
+        result = await pending
+        assert result.score == 1
+        assert float(result.provenance["judge_queue_seconds"]) > adapter.timeout_seconds
+
+        adapter = JudgeAdapter(FastClient(), max_concurrency=1, queue_timeout_seconds=0.01, max_attempts=1)
+        async with adapter.semaphore:
+            with pytest.raises(UnresolvedGradeError) as raised:
+                await adapter.score({"target": "rubric"})
+        assert raised.value.code == "queue_timeout"
+        assert "judge_request_seconds" not in raised.value.timings
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("quality", [False, True])
+def test_adapter_retries_expiry_for_both_rubrics(quality, monkeypatch):
+    from resources_servers.ifgym import judge
+
+    async def ignore_status(_response):
+        pass
+
+    async def get_json(response):
+        return response
+
+    class Client:
+        calls = 0
+
+        async def post(self, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                await asyncio.sleep(1)
+            return completion('{"quality":"acceptable"}' if quality else '{"verdict":"pass"}')
+
+    async def run():
+        monkeypatch.setattr(judge, "_raise_for_status", ignore_status)
+        monkeypatch.setattr(judge, "_get_response_json", get_json)
+        monkeypatch.setattr(judge, "_retry_delay", lambda *_: 0)
+        client = Client()
+        adapter = JudgeAdapter(client, max_concurrency=1, timeout_seconds=0.02)
+        if quality:
+            _, score, provenance = await adapter.score_quality({"candidate_answer": "Answer"})
+        else:
+            result = await adapter.score({"target": "rubric"})
+            score, provenance = result.score, result.provenance
+        assert score == 1
+        assert provenance["attempts"] == "2"
+        assert client.calls == 2
+
+    asyncio.run(run())
+
+
+def test_adapter_rejoins_queue_after_queue_expiry(monkeypatch):
+    from resources_servers.ifgym import judge
+
+    async def ignore_status(_response):
+        pass
+
+    async def get_json(response):
+        return response
+
+    class Client:
+        async def post(self, **_kwargs):
+            return completion('{"verdict":"pass"}')
+
+    async def run():
+        adapter = JudgeAdapter(Client(), max_concurrency=1, queue_timeout_seconds=0.02)
+        await adapter.semaphore.acquire()
+
+        def release_first_slot(*_):
+            adapter.semaphore.release()
+            return 0
+
+        monkeypatch.setattr(judge, "_raise_for_status", ignore_status)
+        monkeypatch.setattr(judge, "_get_response_json", get_json)
+        monkeypatch.setattr(judge, "_retry_delay", release_first_slot)
+        result = await adapter.score({"target": "rubric"})
+        assert result.score == 1
+        assert result.provenance["attempts"] == "2"
+        assert float(result.provenance["judge_queue_seconds"]) >= 0.02
 
     asyncio.run(run())
 

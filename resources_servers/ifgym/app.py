@@ -67,6 +67,7 @@ class IFGymResourcesServerConfig(BaseResourcesServerConfig):
     judge_model_server: Optional[ModelServerRef] = None
     judge_max_concurrency: PositiveInt = 2
     judge_timeout_seconds: PositiveInt = Field(default=180, le=300)
+    judge_queue_timeout_seconds: PositiveInt = Field(default=900, le=3600)
     judge_max_attempts: PositiveInt = Field(default=2, le=4)
     judge_max_tokens: PositiveInt = 128
     expected_annotations_sha256: str = EMPTY_ARTIFACT_SHA256
@@ -178,6 +179,7 @@ class IFGymServer(GymnasiumServer):
                 model_server_name=model_ref.name,
                 max_concurrency=getattr(self.config, "judge_max_concurrency", 2),
                 timeout_seconds=getattr(self.config, "judge_timeout_seconds", 180),
+                queue_timeout_seconds=getattr(self.config, "judge_queue_timeout_seconds", 900),
                 max_attempts=getattr(self.config, "judge_max_attempts", 2),
                 max_tokens=getattr(self.config, "judge_max_tokens", 128),
             )
@@ -403,6 +405,7 @@ class IFGymServer(GymnasiumServer):
                 "truncation_reason": "unresolved_grade",
                 "grade_failure": {"code": error.code, "turn_idx": turn["turn_idx"],
                                   **({"reason": error.reason} if error.reason is not None else {}),
+                                  **error.timings,
                                   **({"component": "quality"} if grading_component == "quality" else {})},
             }
         if action.status == "incomplete" and details is not None and details.reason == "max_output_tokens":

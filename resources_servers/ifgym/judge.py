@@ -68,6 +68,7 @@ class UnresolvedGradeError(RuntimeError):
         super().__init__(message)
         self.code = code
         self.reason = reason
+        self.timings: dict[str, str] = {}
 
 
 @dataclass(frozen=True)
@@ -354,6 +355,7 @@ class JudgeAdapter:
         model_server_name: str = JUDGE_MODEL_SERVER,
         max_concurrency: int = 2,
         timeout_seconds: float = 30.0,
+        queue_timeout_seconds: float = 900.0,
         cache_entries: int = 0,
         model_identity: str | None = None,
         max_attempts: int = 2,
@@ -363,6 +365,7 @@ class JudgeAdapter:
             max_concurrency < 1
             or max_tokens < 1
             or timeout_seconds <= 0
+            or queue_timeout_seconds <= 0
             or not 1 <= max_attempts <= 4
             or not 0 <= cache_entries <= MAX_JUDGE_CACHE_ENTRIES
         ):
@@ -373,6 +376,7 @@ class JudgeAdapter:
         self.model_server_name = model_server_name
         self.semaphore = asyncio.Semaphore(max_concurrency)
         self.timeout_seconds = timeout_seconds
+        self.queue_timeout_seconds = queue_timeout_seconds
         self.max_attempts = max_attempts
         self.max_tokens = max_tokens
         self.cache_entries = cache_entries
@@ -395,125 +399,140 @@ class JudgeAdapter:
         return await self._score(context)
 
     async def _score(self, context: Mapping[str, Any], *, quality: bool = False):
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + self.timeout_seconds
         try:
-            async with asyncio.timeout_at(deadline):
-                request = quality_chat_request(context) if quality else chat_request(context)
-                request["max_tokens"] = self.max_tokens
-                request_hash = sha256(
-                    json.dumps(
-                        {
-                            "model_server": self.model_server_name,
-                            "model_identity": self.model_identity,
-                            "request": request,
-                        },
-                        ensure_ascii=False,
-                        sort_keys=True,
-                        separators=(",", ":"),
-                    ).encode("utf-8")
-                ).hexdigest()
-                if self.cache_entries and not quality:
-                    async with self._cache_lock:
-                        cached = self._cache.get(request_hash)
-                        if cached is not None:
-                            self._cache.move_to_end(request_hash)
-                            return self._with_cache_status(cached, True)
-
-                result = await self._request(
-                    request, request_hash, deadline, loop, quality=quality
-                )
-                if self.cache_entries and not quality:
-                    async with self._cache_lock:
-                        self._cache[request_hash] = result
+            request = quality_chat_request(context) if quality else chat_request(context)
+            request["max_tokens"] = self.max_tokens
+            request_hash = sha256(
+                json.dumps(
+                    {
+                        "model_server": self.model_server_name,
+                        "model_identity": self.model_identity,
+                        "request": request,
+                    },
+                    ensure_ascii=False,
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ).encode("utf-8")
+            ).hexdigest()
+            if self.cache_entries and not quality:
+                async with self._cache_lock:
+                    cached = self._cache.get(request_hash)
+                    if cached is not None:
                         self._cache.move_to_end(request_hash)
-                        while len(self._cache) > self.cache_entries:
-                            self._cache.popitem(last=False)
-                return result if quality else self._with_cache_status(result, False)
+                        return self._with_cache_status(cached, True)
+
+            result = await self._request(request, request_hash, quality=quality)
+            if quality:
+                return result
+
+            if self.cache_entries:
+                async with self._cache_lock:
+                    self._cache[request_hash] = result
+                    self._cache.move_to_end(request_hash)
+                    while len(self._cache) > self.cache_entries:
+                        self._cache.popitem(last=False)
+            return self._with_cache_status(result, False)
         except UnresolvedGradeError:
             raise
-        except TimeoutError as error:
-            raise UnresolvedGradeError("timeout", "judge request exceeded its deadline") from error
         except Exception as error:
             raise UnresolvedGradeError("transport_error", "judge request failed") from error
 
-    async def _request(
-        self,
-        request: dict[str, Any],
-        request_hash: str,
-        deadline: float,
-        loop: asyncio.AbstractEventLoop,
-        *, quality: bool = False,
-    ):
+    async def _request(self, request: dict[str, Any], request_hash: str, *, quality: bool = False):
+        loop = asyncio.get_running_loop()
+        queue_seconds = request_seconds = 0.0
+        last_error = None
         for attempt in range(1, self.max_attempts + 1):
+            queued_at = loop.time()
             retry_after = None
             try:
-                async with self.semaphore:
-                    response = await self.server_client.post(
-                        server_name=self.model_server_name,
-                        url_path="/v1/chat/completions",
-                        json=request,
-                        headers={JUDGE_PROVIDER_ERROR_HEADER: "1"},
-                        _max_attempts=1,
-                    )
-                    await _raise_for_status(response)
-                    payload = await _get_response_json(response)
-                if not isinstance(payload, Mapping):
-                    raise UnresolvedGradeError("invalid_response", "judge response must be an object")
-                if quality:
-                    label, reason = parse_quality_response(payload)
-                    score = QUALITY_SCORES[label]
-                    if score is None:
-                        raise UnresolvedGradeError("uncertain", "judge could not resolve quality", reason=reason)
-                else:
-                    result = parse_verdict_response(payload)
-                if loop.time() > deadline:
-                    raise TimeoutError("judge response parsing exceeded deadline")
-                provenance = {
-                    "model_server": self.model_server_name,
-                    "request_sha256": request_hash,
-                    "response_model": str(payload.get("model", "")),
-                    "system_fingerprint": str(payload.get("system_fingerprint", "")),
-                    "model_identity": self.model_identity or "",
-                    "attempts": str(attempt),
-                    "visible_reply": payload["choices"][0]["message"]["content"],
-                }
-                if quality:
-                    if reason is not None:
-                        provenance["reason"] = reason
-                    return label, score, provenance
-                return JudgeResult(
-                    verdict=result.verdict,
-                    score=result.score,
-                    provenance={**provenance, **result.provenance},
-                )
-            except UnresolvedGradeError as error:
-                retryable = error.code in {
-                    "invalid_response",
-                    "invalid_finish_reason",
-                    "truncated_or_filtered",
-                    "tool_call",
-                    "invalid_json",
-                    "invalid_schema",
-                    "invalid_verdict",
-                }
-                if not retryable or attempt == self.max_attempts:
-                    raise
+                async with asyncio.timeout(self.queue_timeout_seconds):
+                    await self.semaphore.acquire()
             except TimeoutError:
-                if loop.time() >= deadline or attempt == self.max_attempts:
-                    raise
-            except Exception as error:
-                status = getattr(error, "status", getattr(error, "status_code", None))
-                if isinstance(status, int) and status not in {408, 429} and status < 500:
-                    raise UnresolvedGradeError("upstream_rejected", "judge server rejected the request") from error
-                if attempt == self.max_attempts:
-                    raise UnresolvedGradeError("transport_error", "judge request failed") from error
-                headers = getattr(error, "headers", None)
-                if headers is not None:
-                    retry_after = headers.get("Retry-After") or headers.get("retry-after")
-            base_delay = min(2 ** (attempt - 1), 4)
-            delay = _retry_delay(base_delay, retry_after)
-            if loop.time() + delay >= deadline:
-                raise UnresolvedGradeError("timeout", "judge retry would exceed its deadline")
+                queue_seconds += loop.time() - queued_at
+                last_error = UnresolvedGradeError("queue_timeout", "judge request waited too long for a slot")
+            else:
+                dispatched_at = loop.time()
+                queue_seconds += dispatched_at - queued_at
+                deadline = dispatched_at + self.timeout_seconds
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        response = await self.server_client.post(
+                            server_name=self.model_server_name,
+                            url_path="/v1/chat/completions",
+                            json=request,
+                            headers={JUDGE_PROVIDER_ERROR_HEADER: "1"},
+                            _max_attempts=1,
+                        )
+                        await _raise_for_status(response)
+                        payload = await _get_response_json(response)
+                        if not isinstance(payload, Mapping):
+                            raise UnresolvedGradeError("invalid_response", "judge response must be an object")
+                        if quality:
+                            label, reason = parse_quality_response(payload)
+                            score = QUALITY_SCORES[label]
+                            if score is None:
+                                raise UnresolvedGradeError("uncertain", "judge could not resolve quality", reason=reason)
+                        else:
+                            result = parse_verdict_response(payload)
+                        if loop.time() >= deadline:
+                            raise TimeoutError("judge response parsing exceeded deadline")
+                except UnresolvedGradeError as error:
+                    last_error = error
+                    if error.code not in {
+                        "invalid_response", "invalid_finish_reason", "truncated_or_filtered",
+                        "tool_call", "invalid_json", "invalid_schema", "invalid_verdict",
+                    }:
+                        error.timings = {
+                            "judge_queue_seconds": f"{queue_seconds:.3f}",
+                            "judge_request_seconds": f"{request_seconds + loop.time() - dispatched_at:.3f}",
+                            "attempts": str(attempt),
+                        }
+                        raise
+                except TimeoutError:
+                    last_error = UnresolvedGradeError("timeout", "judge request exceeded its deadline")
+                except Exception as error:
+                    status = getattr(error, "status", getattr(error, "status_code", None))
+                    if isinstance(status, int) and status not in {408, 429} and status < 500:
+                        last_error = UnresolvedGradeError("upstream_rejected", "judge server rejected the request")
+                        break
+                    last_error = UnresolvedGradeError("transport_error", "judge request failed after bounded recovery")
+                    headers = getattr(error, "headers", None)
+                    if headers is not None:
+                        retry_after = headers.get("Retry-After") or headers.get("retry-after")
+                else:
+                    provenance = {
+                        "model_server": self.model_server_name,
+                        "request_sha256": request_hash,
+                        "response_model": str(payload.get("model", "")),
+                        "system_fingerprint": str(payload.get("system_fingerprint", "")),
+                        "model_identity": self.model_identity or "",
+                        "attempts": str(attempt),
+                        "judge_queue_seconds": f"{queue_seconds:.3f}",
+                        "judge_request_seconds": f"{request_seconds + loop.time() - dispatched_at:.3f}",
+                        "visible_reply": payload["choices"][0]["message"]["content"],
+                    }
+                    if quality:
+                        if reason is not None:
+                            provenance["reason"] = reason
+                        return label, score, provenance
+                    return JudgeResult(result.verdict, result.score, {**provenance, **result.provenance})
+                finally:
+                    request_seconds += loop.time() - dispatched_at
+                    self.semaphore.release()
+
+            if attempt == self.max_attempts:
+                break
+            delay = _retry_delay(min(2 ** (attempt - 1), 4), retry_after)
+            if retry_after is not None and delay >= self.timeout_seconds:
+                last_error = UnresolvedGradeError("timeout", "judge retry would exceed its deadline")
+                break
             await asyncio.sleep(delay)
-        raise UnresolvedGradeError("transport_error", "judge request failed after bounded recovery")
+
+        assert last_error is not None
+        last_error.timings = {
+            "judge_queue_seconds": f"{queue_seconds:.3f}",
+            "attempts": str(attempt),
+        }
+        if request_seconds:
+            last_error.timings["judge_request_seconds"] = f"{request_seconds:.3f}"
+        raise last_error
