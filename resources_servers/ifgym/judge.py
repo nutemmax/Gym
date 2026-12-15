@@ -295,20 +295,44 @@ def quality_context(
     turn: dict, previous_turns: list[dict], previous_answers: list[str], answer: str,
     *, previous_counting_response: str | None = None,
 ) -> dict:
-    from ifgym.instructions.response_limits import resolve_response_limits, usable_response_limits
     from ifgym.instructions.instructions_util import numbering_interpretations
+    from ifgym.instructions.response_limits import (
+        describe_response_limits,
+        resolve_response_limits,
+        usable_response_limits,
+    )
 
-    if previous_counting_response is None and previous_answers:
-        previous_counting_response = numbering_interpretations(previous_answers[-1])[0]
+    previous_answer = previous_answers[-1] if previous_answers else None
+    if previous_counting_response is None and previous_answer is not None:
+        previous_counting_response = numbering_interpretations(previous_answer)[0]
     constraints = turn["active_constraints"]
-    limits = usable_response_limits(resolve_response_limits(constraints, previous_counting_response), constraints)
+    limits = usable_response_limits(
+        resolve_response_limits(constraints, previous_counting_response, previous_bullet_answer=previous_answer),
+        constraints,
+    )
+    rendered_by_turn = {
+        item.get("turn_idx"): {
+            row.get("constraint_id"): row["text"]
+            for row in item.get("rendered_constraints") or []
+            if isinstance(row, dict) and isinstance(row.get("text"), str)
+        }
+        for item in [*previous_turns, turn]
+    }
+    descriptions = [
+        description
+        for constraint in constraints
+        if (description := rendered_by_turn.get(
+            constraint.get("introduced_at", turn.get("turn_idx")), {},
+        ).get(constraint["constraint_id"]))
+    ] or describe_response_limits(limits)
+    response_limits = {**limits, "descriptions": descriptions} if descriptions else limits
     history = []
     for previous, response in zip(previous_turns, previous_answers):
         history.extend([{"role": "user", "content": previous.get("task_text") or ""},
                         {"role": "assistant", "content": response}])
     task = turn.get("task_text") or next((t["task_text"] for t in reversed(previous_turns) if t.get("task_text")), "")
     return {"task": effective_quality_task(task, constraints),
-            "prior_conversation": history, "response_limits": limits,
+            "prior_conversation": history, "response_limits": response_limits,
             "candidate_answer": answer}
 
 

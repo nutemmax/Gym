@@ -148,6 +148,58 @@ def test_quality_examples_match_the_rendered_request():
         assert output["quality"] in {"acceptable", "degraded", "unacceptable", "uncertain"}
 
 
+def test_quality_payload_tracks_carried_and_revoked_bullet_limits():
+    from dataclasses import asdict
+
+    from ifgym.templates.activation_rules import (
+        ConstraintIntroduction, ConstraintRevocation, Conversation, Turn, UntilRevoked, build_schedule,
+    )
+
+    task = "Give the area and perimeter of a 5 cm by 6 cm rectangle."
+    bullet_rule = ConstraintIntroduction(
+        "bullets", "detectable_format:number_bullet_lists", {"num_bullets": 2}, UntilRevoked(),
+    )
+    schedule = build_schedule(Conversation("bullets", [
+        Turn("Say hello.", [bullet_rule]),
+        Turn(task, []),
+        Turn(task, [ConstraintRevocation("bullets")]),
+    ]))
+    phrasing = "Provide a bullet-point count of exactly 2 using markdown, for example:\n* Example item"
+    introduction = {
+        "turn_idx": 1,
+        "task_text": "Say hello.",
+        "rendered_constraints": [{"constraint_id": bullet_rule.constraint_id, "text": phrasing}],
+    }
+
+    for index, expected in ((2, {
+        "bullet_count": 2, "descriptions": [phrasing],
+    }), (3, {})):
+        turn = {"turn_idx": index, "task_text": task, "active_constraints": [asdict(c) for c in schedule[index]]}
+        request = quality_chat_request(quality_context(turn, [introduction], ["Hello!"], "The area is 30 square centimeters."))
+        payload = json.loads(request["messages"][1]["content"])
+        assert payload["task"] == task
+        assert payload["response_limits"] == expected
+
+
+@pytest.mark.parametrize(("constraint_id", "kwargs", "expected"), [
+    ("detectable_format:bullet_length_sequence", {"length_sequence": [2, 3]},
+     {"top_level_bullet_count": 2, "words_per_top_level_bullet": [2, 3]}),
+    ("detectable_format:nested_list_pattern", {"nested_counts": [1, 0]},
+     {"top_level_bullet_count": 2, "direct_sub_bullets_per_top_level_bullet": [1, 0]}),
+    ("history:bullet_count_delta", {"delta": 1}, {"top_level_bullet_count": 3}),
+])
+def test_quality_payload_includes_structured_bullet_limits(constraint_id, kwargs, expected):
+    turn = {"task_text": "Continue the list.", "active_constraints": [{"constraint_id": constraint_id, "kwargs": kwargs}]}
+    previous = "1. First\n   - Subpoint\n2. Second"
+    context = quality_context(
+        turn, [], [previous], "A new list.", previous_counting_response="First. Second.",
+    )
+    request = quality_chat_request(context)
+    limits = json.loads(request["messages"][1]["content"])["response_limits"]
+    assert len(limits.pop("descriptions")) == len(expected)
+    assert limits == expected
+
+
 @pytest.mark.parametrize(("constraint_id", "kwargs", "directive"), [
     ("copy:copy", {}, "Copy the supplied text verbatim."),
     ("copy:copying_simple", {}, "Copy the supplied text verbatim."),
