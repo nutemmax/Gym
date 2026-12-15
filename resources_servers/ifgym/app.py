@@ -10,6 +10,7 @@ import json
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, Request
@@ -71,6 +72,7 @@ class IFGymResourcesServerConfig(BaseResourcesServerConfig):
     expected_annotations_sha256: str = EMPTY_ARTIFACT_SHA256
     expected_paraphrases_sha256: str = EMPTY_ARTIFACT_SHA256
     paraphrases_path: Optional[str] = None
+    quality_smoke_receipt: Optional[str] = None
 
 
 class IFGymServer(GymnasiumServer):
@@ -319,6 +321,7 @@ class IFGymServer(GymnasiumServer):
         )
         label, score, provenance = await self._get_judge_adapter().score_quality(context)
         return {"status": "ok", "verdict": label, "score": score, "provenance": provenance,
+                **({"response_limits": context["response_limits"]} if self.config.quality_smoke_receipt else {}),
                 **({"reason": provenance["reason"]} if "reason" in provenance else {}),
                 "rubric_sha256": hashlib.sha256(QUALITY_SYSTEM_PROMPT.encode("utf-8")).hexdigest()}
 
@@ -379,6 +382,17 @@ class IFGymServer(GymnasiumServer):
                 reward=combine_reward(c, q, mode, getattr(self.config, "quality_bonus_weight", DEFAULT_QUALITY_BONUS)),
             )
             observation, reward, terminated, info = episode.commit_turn(scored_turn)
+            if self.config.quality_smoke_receipt and c > 0.8 and quality is not None:
+                receipt = Path(self.config.quality_smoke_receipt)
+                if not receipt.is_file():
+                    pending = receipt.with_name(f".{receipt.name}.{uuid.uuid4().hex}")
+                    pending.write_text(json.dumps({
+                        "sample_id": episode.sample_id,
+                        "turn_idx": turn["turn_idx"],
+                        "constraint_score": c,
+                        "quality": quality,
+                    }, indent=2) + "\n")
+                    pending.replace(receipt)
         except UnresolvedGradeError as error:
             if error.code == "stale_step":
                 raise
