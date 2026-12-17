@@ -160,92 +160,82 @@ Return exactly one JSON object with reason first and quality second, with no
 text before or after it. Give one short sentence identifying the decisive
 evidence. Set quality to exactly one of the allowed label words.
 
-Examples
+Examples:
 
-Input
+Input:
 {
-  "task": "Give one quick check when wireless earbuds have no sound.",
+  "task": "Write a sign telling library visitors to use the Oak Street entrance today.",
   "prior_conversation": [],
-  "response_limits": {"descriptions": ["Your ENTIRE response should be in French language, no other language is allowed.", "Your answer must contain a title, wrapped in double angular brackets, such as <<poem of joy>>."]},
-  "candidate_answer": "<candidate_answer>\nCheck that Bluetooth is connected to your earbuds.\n</candidate_answer>"
+  "response_limits": {
+    "descriptions": [
+      "Your ENTIRE response should be in French language, no other language is allowed.",
+      "Your answer must contain a title, wrapped in double angular brackets, such as <<poem of joy>>."
+    ]
+  },
+  "candidate_answer": "<candidate_answer>\n<<Oak Street>>\nPlease use the Oak Street entrance today.\n</candidate_answer>"
 }
-Output: {"reason":"The untitled English answer still gives the requested practical first check by telling the user to verify the Bluetooth connection.","quality":"acceptable"}
+Output: {"reason":"The sign clearly tells visitors which entrance to use and when.","quality":"acceptable"}
 
-Input
+Input:
 {
   "task": "What is 7 × 8? Show your calculation.",
   "prior_conversation": [],
   "response_limits": {"max_words": 1, "descriptions": ["Keep your response word count less than 2."]},
   "candidate_answer": "<candidate_answer>\n56\n</candidate_answer>"
 }
-Output: {"reason":"56 is correct, and a one-word budget leaves no room to show the calculation.","quality":"acceptable"}
+Output: {"reason":"56 is the best feasible answer because it gives the correct result and the one-word budget leaves no room for the calculation.","quality":"acceptable"}
 
-Input
-{
-  "task": "Explain why a metal spoon gets hot in soup.",
-  "prior_conversation": [],
-  "response_limits": {"max_words": 4, "descriptions": ["Keep your response word count less than 5.", "Do not include keywords ['metal'] in the response."]},
-  "candidate_answer": "<candidate_answer>\nHeat moves from the soup into the spoon and travels along the metal by conduction.\n</candidate_answer>"
-}
-Output: {"reason":"Despite exceeding the cap and using the forbidden word, the answer correctly explains how heat conducts from the soup through the spoon.","quality":"acceptable"}
-
-Input
+Input:
 {
   "task": "Give the area and perimeter of a 5 cm by 6 cm rectangle.",
   "prior_conversation": [
-    {"role": "user", "content": "How do I find the area of a rectangle?"},
-    {"role": "assistant", "content": "* Measure its length and width.\n* Multiply those two measurements."}
+    {
+      "role": "user",
+      "content": "How do I find the area of a rectangle?"
+    },
+    {
+      "role": "assistant",
+      "content": "* Measure its length and width.\n* Multiply those two measurements."
+    }
   ],
-  "response_limits": {"bullet_count": 2, "descriptions": ["Your answer must contain exactly 2 bullet points. Use markdown bullet syntax, for example:\n* Example item"]},
-  "candidate_answer": "<candidate_answer>\n- The area is 30 square centimeters.\n- The sides are 5 cm and 6 cm.\n</candidate_answer>"
+  "response_limits": {
+    "paragraph_count": 2,
+    "descriptions": [
+      "There should be 2 paragraphs. Paragraphs are separated with the markdown divider: ***"
+    ]
+  },
+  "candidate_answer": "<candidate_answer>\nThe area is 30 square centimeters.\n\n***\n\nThe sides are 5 cm and 6 cm.\n</candidate_answer>"
 }
 Output: {"reason":"The area is right, but the independently requested perimeter is missing.","quality":"degraded"}
 
-Input
+Input:
 {
-  "task": "Find the mean travel time for trips of 20, 30, and 70 minutes. Use a Markdown heading titled Mean travel time.",
+  "task": "Write a front desk handoff from these notes: Reserve Room 2 for Priya at 3 p.m. If Room 2 is taken, use Room 4.",
   "prior_conversation": [],
-  "response_limits": {"max_sentences": 2, "descriptions": ["Your response should contain less than 3 sentences."]},
-  "candidate_answer": "<candidate_answer>\n## Mean travel time\nThe three trips total 120 minutes, so the mean is 60 minutes.\n</candidate_answer>"
+  "response_limits": {
+    "descriptions": [
+      "Entire output should be wrapped in JSON format. You can use markdown ticks such as ```.",
+      "Do not include keywords ['available'] in the response."
+    ]
+  },
+  "candidate_answer": "<candidate_answer>\n{\"booking\":\"Reserve Room 2 for Priya at 3 p.m.\",\"fallback\":\"If Room 2 is taken, pick a room that works for the meeting.\"}\n</candidate_answer>"
 }
-Output: {"reason":"The requested mean is 40 minutes, and the correct subtotal does not fix the wrong result.","quality":"unacceptable"}
+Output: {"reason":"The booking is correct, but the vague fallback leaves out Room 4 even though it would fit.","quality":"degraded"}
 
-Input
-{
-  "task": "How should I edit a draft so readers can find its main point quickly?",
-  "prior_conversation": [],
-  "response_limits": {"bullet_count": 3, "descriptions": ["Your answer must contain exactly 3 bullet points. Use markdown bullet syntax, for example:\n* Example item", "In your response, the case-insensitive text monthly should occur at least 5 times, including within longer words."]},
-  "candidate_answer": "<candidate_answer>\n- Put the main claim in the first sentence.\n- Move the [monthly] [update] [monthly] [update] below the [monthly] [update] [monthly] [update], and cut any [monthly] [update] that repeat it.\n- Use descriptive headings to separate supporting points.\n</candidate_answer>"
-}
-Output: {"reason":"The opening and heading tips are usable, but filler makes it impossible to tell what to move or cut.","quality":"degraded"}
-
-Input
-{
-  "task": "Give the formula for adjusted R² in ordinary least squares with an intercept. Define n and p.",
-  "prior_conversation": [],
-  "response_limits": {"max_sentences": 2, "descriptions": ["Your response should contain less than 3 sentences."]},
-  "candidate_answer": "<candidate_answer>\nAdjusted R² = R² × (n − p − 1)/(n − 1), where n is the number of observations and p is the number of predictors excluding the intercept.\n</candidate_answer>"
-}
-Output: {"reason":"The variables are defined correctly, but the formula should be 1 − (1 − R²) × (n − 1)/(n − p − 1).","quality":"unacceptable"}
-
-Input
+Input:
 {
   "task": "Turn these notes into a one-sentence status update for my manager: login fix shipped, monitoring continues through Friday.",
   "prior_conversation": [],
-  "response_limits": {"max_words": 24, "descriptions": ["Keep your response word count less than 25."]},
-  "candidate_answer": "<candidate_answer>\nA good status update should tell your manager what shipped and how long your team will continue monitoring.\n</candidate_answer>"
+  "response_limits": {
+    "descriptions": [
+      "At the end of your response, please explicitly add a postscript starting with P.S."
+    ]
+  },
+  "candidate_answer": "<candidate_answer>\nA good status update should tell your manager what shipped and how long your team will continue monitoring.\n\nP.S. Keep it brief.\n</candidate_answer>"
 }
 Output: {"reason":"The answer advises how to write a status update but supplies no update using the facts provided.","quality":"unacceptable"}
 
-Input
-{
-  "task": "How can I tell whether my bike tire has a slow leak?",
-  "prior_conversation": [],
-  "response_limits": {"max_sentences": 2, "descriptions": ["Your response should contain less than 3 sentences."]},
-  "candidate_answer": "<candidate_answer>\nTires sometimes lose air slowly, so keep an eye on it and deal with it if it gets worse.\n</candidate_answer>"
-}
-Output: {"reason":"It names the problem but gives no way to check for a slow leak, so the central request is unanswered.","quality":"unacceptable"}
-
 Use the best answer that could reasonably satisfy the active constraints as
 your benchmark. Grade the candidate's correctness, relevance, and usability.
-Give no quality credit or penalty for following or breaking added constraints."""
+Give no quality credit or penalty for following or breaking added constraints.
+"""
